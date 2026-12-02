@@ -110,6 +110,47 @@ const MAX_ACTIVE_POLAROIDS = 24;
 const GALAXY_TILT = new THREE.Euler(0.42, 0.0, -0.18, 'XYZ');
 const GALAXY_CENTER = new THREE.Vector3(0, 0.45, 0);
 
+/**
+ * Authentic 9-star Leo (狮子座) astronomical asterism in 3D space straddling the Milky Way:
+ * - Left: iconic Sickle (狮头大镰刀) ε-μ-ζ-γ-η-α (Regulus at heart)
+ * - Right: lion torso & tail triangle γ-δ-θ-α + δ-β-θ (Denebola at tail tip)
+ */
+interface LeoStarSpec {
+  id: string;
+  pos: THREE.Vector3;
+  color: string;
+  magnitude: number; // visual star prominence
+}
+
+const LEO_STARS: LeoStarSpec[] = [
+  { id: 'epsilon', pos: new THREE.Vector3(-6.25, 1.55, 1.35), color: '#ffe0a8', magnitude: 1.05 }, // 0: 轩辕九 (狮首尖)
+  { id: 'mu',      pos: new THREE.Vector3(-5.15, 3.05, 0.72), color: '#ffd8a0', magnitude: 0.96 }, // 1: 轩辕十 (狮额顶)
+  { id: 'zeta',    pos: new THREE.Vector3(-3.55, 2.52, 0.35), color: '#f4f8ff', magnitude: 1.02 }, // 2: 轩辕十一 (狮颈拱)
+  { id: 'gamma',   pos: new THREE.Vector3(-2.68, 1.18, 0.92), color: '#ffd996', magnitude: 1.24 }, // 3: 轩辕十二 Algieba (金黄双星)
+  { id: 'eta',     pos: new THREE.Vector3(-3.45, -0.35, 1.24), color: '#e8f2ff', magnitude: 0.98 }, // 4: 轩辕十三 (镰刀柄)
+  { id: 'alpha',   pos: new THREE.Vector3(-2.78, -1.88, 1.52), color: '#b8dcff', magnitude: 1.48 }, // 5: 轩辕十四 Regulus (一等蓝白狮心!)
+  { id: 'delta',   pos: new THREE.Vector3(2.42, 1.48, -0.42), color: '#eef5ff', magnitude: 1.16 }, // 6: 西上相 Zosma (狮背)
+  { id: 'theta',   pos: new THREE.Vector3(2.12, -0.82, 0.18), color: '#e6f0ff', magnitude: 1.06 }, // 7: 西次相 Chertan (狮腹)
+  { id: 'beta',    pos: new THREE.Vector3(6.18, 0.58, -0.92), color: '#d8ecff', magnitude: 1.32 }, // 8: 五帝座一 Denebola (狮尾二等星!)
+];
+
+// Canonical 10 IAU Leo constellation line segments
+const LEO_EDGES: [number, number][] = [
+  [0, 1], // ε - μ (镰刀尖到顶)
+  [1, 2], // μ - ζ
+  [2, 3], // ζ - γ
+  [3, 4], // γ - η
+  [4, 5], // η - α (落至轩辕十四狮心)
+  [3, 6], // γ - δ (狮背脊线)
+  [5, 7], // α - θ (狮腹底线)
+  [6, 7], // δ - θ (狮身竖连)
+  [6, 8], // δ - β (狮尾上沿)
+  [7, 8], // θ - β (狮尾下沿)
+];
+
+// Order in which Polaroid memories occupy Leo's most iconic stars (leaving μ as a gleaming crown star when 8 photos are present)
+const LEO_PHOTO_STAR_ORDER = [5, 8, 3, 6, 0, 2, 7, 4, 1];
+
 function applyGalaxyTilt(v: THREE.Vector3): THREE.Vector3 {
   return v.applyEuler(GALAXY_TILT).add(GALAXY_CENTER);
 }
@@ -159,8 +200,10 @@ export class TreeScene {
   private dustLaneMaterial!: THREE.ShaderMaterial;
   private galacticBulgeSprite!: THREE.Sprite;
   private galacticBulgeMaterial!: THREE.SpriteMaterial;
-  private constellationLine!: THREE.Line;
+  private constellationLine!: THREE.LineSegments;
   private constellationMaterial!: THREE.LineBasicMaterial;
+  private leoStarGroup!: THREE.Group;
+  private leoStarNodes: { sprite: THREE.Sprite; material: THREE.SpriteMaterial; baseScale: number; phase: number }[] = [];
   private polaroidHaloGeometry = new THREE.PlaneGeometry(1.75, 2.05);
 
   private sparkleMaterial!: THREE.ShaderMaterial;
@@ -589,19 +632,77 @@ export class TreeScene {
     this.galacticBulgeSprite.scale.set(11.5, 4.6, 1);
     this.scene.add(this.galacticBulgeSprite);
 
-    // Delicate constellation thread lightly linking floating Polaroid memories in Galaxy mode
+    // Canonical Leo (狮子座) constellation line segments & 9 gleaming principal stars in Galaxy mode
+    const leoPositions = new Float32Array(LEO_EDGES.length * 2 * 3);
+    LEO_EDGES.forEach(([a, b], idx) => {
+      const pa = LEO_STARS[a].pos;
+      const pb = LEO_STARS[b].pos;
+      leoPositions[idx * 6] = pa.x;
+      leoPositions[idx * 6 + 1] = pa.y;
+      leoPositions[idx * 6 + 2] = pa.z;
+      leoPositions[idx * 6 + 3] = pb.x;
+      leoPositions[idx * 6 + 4] = pb.y;
+      leoPositions[idx * 6 + 5] = pb.z;
+    });
     const constGeo = new THREE.BufferGeometry();
-    constGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3));
+    constGeo.setAttribute('position', new THREE.BufferAttribute(leoPositions, 3));
     this.constellationMaterial = new THREE.LineBasicMaterial({
-      color: new THREE.Color('#d8c8a8'),
+      color: new THREE.Color('#e8d9b8'),
       transparent: true,
       opacity: 0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.constellationLine = new THREE.Line(constGeo, this.constellationMaterial);
+    this.constellationLine = new THREE.LineSegments(constGeo, this.constellationMaterial);
     this.constellationLine.frustumCulled = false;
     this.scene.add(this.constellationLine);
+
+    // 9 crisp 4-point diffraction-spiked astronomical star nodes marking Leo's exact skeleton
+    const leoStarCanvas = document.createElement('canvas');
+    leoStarCanvas.width = 128;
+    leoStarCanvas.height = 128;
+    const sCtx = leoStarCanvas.getContext('2d')!;
+    const cx = 64;
+    const sGrad = sCtx.createRadialGradient(cx, cx, 1, cx, cx, 42);
+    sGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    sGrad.addColorStop(0.16, 'rgba(255, 252, 240, 0.88)');
+    sGrad.addColorStop(0.42, 'rgba(220, 236, 255, 0.25)');
+    sGrad.addColorStop(1.0, 'rgba(200, 225, 255, 0.0)');
+    sCtx.fillStyle = sGrad;
+    sCtx.fillRect(0, 0, 128, 128);
+
+    // Sharp astronomical 4-point diffraction spikes
+    sCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    sCtx.lineWidth = 2.0;
+    sCtx.beginPath();
+    sCtx.moveTo(cx, 6);
+    sCtx.lineTo(cx, 122);
+    sCtx.moveTo(6, cx);
+    sCtx.lineTo(122, cx);
+    sCtx.stroke();
+
+    const leoStarTex = new THREE.CanvasTexture(leoStarCanvas);
+    leoStarTex.colorSpace = THREE.SRGBColorSpace;
+    this.proceduralTextures.push(leoStarTex);
+
+    this.leoStarGroup = new THREE.Group();
+    LEO_STARS.forEach((star, idx) => {
+      const mat = new THREE.SpriteMaterial({
+        map: leoStarTex,
+        color: new THREE.Color(star.color),
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.copy(star.pos);
+      const baseScale = 0.68 * star.magnitude;
+      sprite.scale.setScalar(baseScale);
+      this.leoStarGroup.add(sprite);
+      this.leoStarNodes.push({ sprite, material: mat, baseScale, phase: idx * 1.13 });
+    });
+    this.scene.add(this.leoStarGroup);
   }
 
   /**
@@ -1836,17 +1937,26 @@ export class TreeScene {
     const treeRot = lookObj.rotation.clone();
     treeRot.z += ((index % 3) - 1) * 0.08;
 
-    // Organic staggered spiral-arm constellation orbit (depth & height variation, comfortably clearing bottom dock!)
-    const gAngle = (index / Math.max(1, total)) * Math.PI * 2 + 0.36;
-    const depthWave = Math.sin(index * 2.15 + 0.4);
-    const elevWave = Math.cos(index * 1.85 + 0.7);
-    const ringRadius = (total > 10 && index % 2 === 1 ? 7.8 : 5.85) + depthWave * 1.15;
-    const localOrbit = new THREE.Vector3(
-      Math.cos(gAngle) * ringRadius,
-      0.42 + elevWave * 0.78,
-      Math.sin(gAngle) * ringRadius
-    );
-    const galaxyPos = applyGalaxyTilt(localOrbit.clone());
+    // Anchor the first 9 Polaroid memories directly beneath Leo's 9 principal stars so each
+    // Polaroid's golden clasp hangs right on a star of the Lion; overflow photos orbit gently outside!
+    let galaxyPos: THREE.Vector3;
+    if (index < LEO_PHOTO_STAR_ORDER.length) {
+      const starIdx = LEO_PHOTO_STAR_ORDER[index];
+      const anchor = LEO_STARS[starIdx].pos;
+      // Hang Polaroid neatly from the star (clasp sits right at the star beacon!)
+      galaxyPos = new THREE.Vector3(anchor.x, anchor.y - 0.62, anchor.z + 0.14);
+    } else {
+      const extraIdx = index - LEO_PHOTO_STAR_ORDER.length;
+      const extraTotal = Math.max(1, total - LEO_PHOTO_STAR_ORDER.length);
+      const gAngle = (extraIdx / extraTotal) * Math.PI * 2 + 0.5;
+      const ringRadius = 8.4 + (extraIdx % 2) * 1.1;
+      const localOrbit = new THREE.Vector3(
+        Math.cos(gAngle) * ringRadius,
+        0.4 + Math.sin(extraIdx * 1.7) * 0.9,
+        Math.sin(gAngle) * ringRadius
+      );
+      galaxyPos = applyGalaxyTilt(localOrbit);
+    }
 
     return { treePos, treeRot, galaxyPos };
   }
@@ -2353,14 +2463,13 @@ export class TreeScene {
     this.treeCoreLight.intensity = 3.2 + audio.mid * 1.15 + audio.beatPulse * 0.65;
     this.baseWarmLight.intensity = (4.2 + audio.energy * 0.85) * (1 - smoothMorph * 0.9);
 
-    // Animate 3D Polaroid Ornaments (gracefully float & link into a memory constellation in Galaxy mode)
-    const constellationPts: number[] = [];
+    // Animate 3D Polaroid Ornaments hanging gently from Leo's principal stars in Galaxy mode
     for (const node of this.polaroidNodes.values()) {
       const targetHover = this.hoveredPhotoId === node.id || this.focusedPhotoId === node.id ? 1 : 0;
       node.hoverAmount += (targetHover - node.hoverAmount) * Math.min(1, dt * 8);
 
       this.tempVec.lerpVectors(node.treePos, node.galaxyPos, smoothMorph);
-      this.tempVec.y += Math.sin(this.elapsedSec * 1.05 + node.phase) * 0.055;
+      this.tempVec.y += Math.sin(this.elapsedSec * 1.05 + node.phase) * 0.045;
       node.group.position.copy(this.tempVec);
 
       this.tempQuatA.setFromEuler(node.treeRot);
@@ -2373,34 +2482,27 @@ export class TreeScene {
       const swayZ = Math.sin(this.elapsedSec * 1.3 + node.phase) * 0.03 * (1 - node.hoverAmount * 0.7);
       node.group.rotateZ(swayZ);
 
-      const baseScale = 0.86 + smoothMorph * 0.28;
-      node.group.scale.setScalar(baseScale * (1 + node.hoverAmount * 0.14));
+      const baseScale = 0.86 + smoothMorph * 0.14;
+      node.group.scale.setScalar(baseScale * (1 + node.hoverAmount * 0.15));
 
       // Restrained starlight rim behind each Polaroid in Galaxy mode
-      node.haloMaterial.opacity = smoothMorph * (0.17 + node.hoverAmount * 0.14);
-
-      if (smoothMorph > 0.05) {
-        constellationPts.push(this.tempVec.x, this.tempVec.y, this.tempVec.z);
-      }
+      node.haloMaterial.opacity = smoothMorph * (0.16 + node.hoverAmount * 0.14);
     }
 
-    // Update delicate closed constellation thread gently linking the floating Polaroid memories
-    const showConstellation = smoothMorph > 0.08 && constellationPts.length >= 6;
-    this.constellationLine.visible = showConstellation;
-    if (showConstellation) {
-      // Close the loop back to the first Polaroid star
-      constellationPts.push(constellationPts[0], constellationPts[1], constellationPts[2]);
-      const prevAttr = this.constellationLine.geometry.getAttribute('position') as THREE.BufferAttribute;
-      if (prevAttr && prevAttr.count * 3 === constellationPts.length) {
-        (prevAttr.array as Float32Array).set(constellationPts);
-        prevAttr.needsUpdate = true;
-      } else {
-        this.constellationLine.geometry.setAttribute(
-          'position',
-          new THREE.Float32BufferAttribute(constellationPts, 3)
-        );
+    // Animate Leo (狮子座) 9 gleaming principal stars & 10 canonical constellation lines
+    const showLeo = smoothMorph > 0.06;
+    this.constellationLine.visible = showLeo;
+    this.leoStarGroup.visible = showLeo;
+    if (showLeo) {
+      this.constellationMaterial.opacity =
+        smoothMorph * (0.42 + 0.08 * Math.sin(this.elapsedSec * 1.4) + audio.mid * 0.12);
+
+      for (const ls of this.leoStarNodes) {
+        const twinkle = 0.8 + 0.28 * Math.sin(this.elapsedSec * 2.2 + ls.phase);
+        const s = ls.baseScale * (0.88 + 0.22 * twinkle + audio.beatPulse * 0.18) * smoothMorph;
+        ls.sprite.scale.setScalar(s);
+        ls.material.opacity = Math.min(1, smoothMorph * (0.82 + 0.22 * twinkle));
       }
-      this.constellationMaterial.opacity = smoothMorph * (0.2 + 0.05 * Math.sin(this.elapsedSec * 1.4));
     }
 
     if (this.cameraAnimating) {
