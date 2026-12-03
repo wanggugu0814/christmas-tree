@@ -26,21 +26,22 @@ export function EntranceOverlay({
     >
       <div className="max-w-3xl mx-auto flex flex-col items-center gap-3.5">
         <h1
-          className="font-display font-medium tracking-[-0.025em] leading-[1.08] text-[#f8f3e8]"
+          className="font-christmas-title font-normal tracking-[0.02em] leading-[1.16] px-2"
           style={{
-            fontSize: 'clamp(1.85rem, 4.4vw, 3.65rem)',
-            textShadow: '0 8px 34px rgba(0, 0, 0, 0.68)',
+            fontSize: 'clamp(2.55rem, 6vw, 4.75rem)',
           }}
         >
-          {greeting.title}
+          {greeting.title.trim() || 'Merry Christmas'}
         </h1>
 
-        <p
-          className="max-w-md leading-relaxed text-[#f6f1e6]/82"
-          style={{ fontSize: 'var(--text-body)' }}
-        >
-          {greeting.note}
-        </p>
+        {greeting.note.trim() && (
+          <p
+            className="max-w-md leading-relaxed text-[#f6f1e6]/82"
+            style={{ fontSize: 'var(--text-body)' }}
+          >
+            {greeting.note}
+          </p>
+        )}
 
         <button
           type="button"

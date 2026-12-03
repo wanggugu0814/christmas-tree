@@ -182,46 +182,50 @@ export async function generateChristmasPostcard(
   ctx.lineWidth = 2;
   ctx.strokeRect(frameX, frameY, frameW, frameH);
 
-  // Editorial typography footer with automatic line-wrapping
-  const titleText = greeting.title.trim() || '冬夜松林 · Merry Christmas';
-  const noteText = greeting.note.trim() || '愿这个冬夜星光常伴，温暖岁岁年年';
+  // Editorial calligraphy typography footer with clean centering when note is empty
+  const titleText = greeting.title.trim() || 'Merry Christmas';
+  const noteText = greeting.note.trim();
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  let titleSize = spec.titleSizePrimary;
-  ctx.font = `600 ${titleSize}px "Songti SC", "STSong", "Noto Serif SC", Georgia, serif`;
+  const titleFontFamily = '"Snell Roundhand", "Apple Chancery", "Didot", "Baskerville", "Songti SC", "STSong", Georgia, serif';
+  let titleSize = Math.round(spec.titleSizePrimary * 1.28);
+  ctx.font = `500 ${titleSize}px ${titleFontFamily}`;
   if (ctx.measureText(titleText).width > textMaxW) {
-    titleSize = spec.titleSizeCompact;
-    ctx.font = `600 ${titleSize}px "Songti SC", "STSong", "Noto Serif SC", Georgia, serif`;
+    titleSize = Math.round(spec.titleSizeCompact * 1.18);
+    ctx.font = `500 ${titleSize}px ${titleFontFamily}`;
   }
   const titleLines = wrapCanvasLines(ctx, titleText, textMaxW, 2);
 
   ctx.font = `400 ${spec.noteSize}px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`;
-  const noteLines = wrapCanvasLines(ctx, noteText, textMaxW, spec.noteMaxLines);
+  const noteLines = noteText ? wrapCanvasLines(ctx, noteText, textMaxW, spec.noteMaxLines) : [];
 
-  const titleLineHeight = titleSize * 1.25;
+  const titleLineHeight = titleSize * 1.2;
   const noteLineHeight = spec.noteLineHeight;
   const titleBlockH = titleLines.length * titleLineHeight;
   const noteBlockH = noteLines.length * noteLineHeight;
+  const gap = noteLines.length > 0 ? spec.gapTitleNote : 0;
   const footerTop = frameY + frameH + 18;
   const availableH = stampY - 26 - footerTop;
-  const contentH = titleBlockH + spec.gapTitleNote + noteBlockH;
+  const contentH = titleBlockH + gap + noteBlockH;
   let cursorY = footerTop + Math.max(0, (availableH - contentH) * 0.5) + titleLineHeight * 0.5;
 
   ctx.fillStyle = '#1f1b17';
-  ctx.font = `600 ${titleSize}px "Songti SC", "STSong", "Noto Serif SC", Georgia, serif`;
+  ctx.font = `500 ${titleSize}px ${titleFontFamily}`;
   for (const line of titleLines) {
     ctx.fillText(line, width * 0.5, cursorY);
     cursorY += titleLineHeight;
   }
 
-  cursorY += spec.gapTitleNote - titleLineHeight * 0.5 + noteLineHeight * 0.5;
-  ctx.fillStyle = '#5c5246';
-  ctx.font = `400 ${spec.noteSize}px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`;
-  for (const line of noteLines) {
-    ctx.fillText(line, width * 0.5, cursorY);
-    cursorY += noteLineHeight;
+  if (noteLines.length > 0) {
+    cursorY += spec.gapTitleNote - titleLineHeight * 0.5 + noteLineHeight * 0.5;
+    ctx.fillStyle = '#5c5246';
+    ctx.font = `400 ${spec.noteSize}px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`;
+    for (const line of noteLines) {
+      ctx.fillText(line, width * 0.5, cursorY);
+      cursorY += noteLineHeight;
+    }
   }
 
   // Delicate date stamp

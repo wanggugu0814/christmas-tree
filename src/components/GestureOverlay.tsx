@@ -6,6 +6,7 @@ import type { GestureEngine, GestureEngineStatus } from '../gesture/GestureEngin
 interface GestureOverlayProps {
   engine: GestureEngine | null;
   status: GestureEngineStatus;
+  loadingStage?: string;
   pose: GesturePose;
   hasHand: boolean;
   holdProgress: number;
@@ -29,6 +30,7 @@ const POSE_LABELS: Record<GesturePose, string> = {
 export function GestureOverlay({
   engine,
   status,
+  loadingStage,
   pose,
   hasHand,
   holdProgress,
@@ -60,7 +62,7 @@ export function GestureOverlay({
 
   const badgeText =
     status === 'loading'
-      ? '唤醒手势中…'
+      ? loadingStage || '唤醒手势中…'
       : !hasHand
         ? '请举起单手'
         : pose === 'fist' && lightboxOpen

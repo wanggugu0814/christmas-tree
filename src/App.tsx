@@ -29,7 +29,12 @@ import {
   generateChristmasPostcard,
   type GeneratedPostcard,
 } from './utils/postcard';
-import { DEFAULT_GREETING, parseGreetingFromUrl } from './utils/urlParams';
+import {
+  DEFAULT_GREETING,
+  LEGACY_DEFAULT_NOTE,
+  LEGACY_DEFAULT_TITLE,
+  parseGreetingFromUrl,
+} from './utils/urlParams';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|aac|flac|opus|webm)$/i;
@@ -99,6 +104,7 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [memoryFallback, setMemoryFallback] = useState(false);
   const [gestureStatus, setGestureStatus] = useState<GestureEngineStatus>('idle');
+  const [gestureLoadingStage, setGestureLoadingStage] = useState<string>('唤醒手势中…');
   const [gesturePose, setGesturePose] = useState<GesturePose>('none');
   const [gestureHasHand, setGestureHasHand] = useState(false);
   const [gestureHoldProgress, setGestureHoldProgress] = useState(0);
@@ -186,6 +192,9 @@ export function App() {
           }
         }
       },
+      onLoadingStage: (stage) => {
+        setGestureLoadingStage(stage);
+      },
       onPoseChange: (nextPose, hasHand, holdProgress) => {
         setGesturePose(nextPose);
         setGestureHasHand(hasHand);
@@ -255,9 +264,21 @@ export function App() {
 
         const urlGreeting = parseGreetingFromUrl();
         if (savedGreeting || Object.keys(urlGreeting).length > 0) {
+          const migratedSaved: Partial<GreetingSettings> = savedGreeting
+            ? {
+                title:
+                  savedGreeting.title === LEGACY_DEFAULT_TITLE
+                    ? DEFAULT_GREETING.title
+                    : savedGreeting.title,
+                note:
+                  savedGreeting.note === LEGACY_DEFAULT_NOTE
+                    ? DEFAULT_GREETING.note
+                    : savedGreeting.note,
+              }
+            : {};
           setGreeting({
             ...DEFAULT_GREETING,
-            ...(savedGreeting ?? {}),
+            ...migratedSaved,
             ...urlGreeting,
           });
         }
@@ -670,6 +691,7 @@ export function App() {
       <GestureOverlay
         engine={gestureRef.current}
         status={gestureStatus}
+        loadingStage={gestureLoadingStage}
         pose={gesturePose}
         hasHand={gestureHasHand}
         holdProgress={gestureHoldProgress}

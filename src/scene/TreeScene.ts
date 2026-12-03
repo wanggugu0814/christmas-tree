@@ -39,10 +39,18 @@ import {
 } from './christmasElements';
 import { buildTreeRingLightsRig, type RingLightsRig } from './ringLights';
 import {
+  CONSTELLATION_FRAGMENT_SHADER,
+  CONSTELLATION_VERTEX_SHADER,
+  DEEP_STAR_FRAGMENT_SHADER,
+  DEEP_STAR_VERTEX_SHADER,
   FOLIAGE_FRAGMENT_SHADER,
   FOLIAGE_VERTEX_SHADER,
+  GALACTIC_CORE_FRAGMENT_SHADER,
+  GALACTIC_CORE_VERTEX_SHADER,
   GARLAND_FRAGMENT_SHADER,
   GARLAND_VERTEX_SHADER,
+  METEOR_FRAGMENT_SHADER,
+  METEOR_VERTEX_SHADER,
   NEBULA_FRAGMENT_SHADER,
   NEBULA_VERTEX_SHADER,
   RIBBON_FRAGMENT_SHADER,
@@ -75,12 +83,14 @@ interface LightBulbData {
 }
 
 interface MeteorState {
-  line: THREE.Line;
-  material: THREE.LineBasicMaterial;
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
   start: THREE.Vector3;
   dir: THREE.Vector3;
   length: number;
+  width: number;
   speed: number;
+  maxTravel: number;
   progress: number;
   cooldown: number;
 }
@@ -95,6 +105,7 @@ interface PolaroidNode {
   treePos: THREE.Vector3;
   treeRot: THREE.Euler;
   galaxyPos: THREE.Vector3;
+  leoStarIndex: number;
   phase: number;
   hoverAmount: number;
   signature: string;
@@ -111,6 +122,9 @@ const MAX_ACTIVE_POLAROIDS = 24;
 
 // Shared 24°-tilted 3D Cosmic Milky Way plane
 const GALAXY_TILT = new THREE.Euler(0.42, 0.0, -0.18, 'XYZ');
+const GALAXY_TILT_MATRIX = new THREE.Matrix3().setFromMatrix4(
+  new THREE.Matrix4().makeRotationFromEuler(GALAXY_TILT)
+);
 const GALAXY_CENTER = new THREE.Vector3(0, 0.45, 0);
 
 /**
@@ -192,6 +206,7 @@ export class TreeScene {
   private envRenderTarget: THREE.WebGLRenderTarget;
 
   private skyMaterial!: THREE.ShaderMaterial;
+  private deepStarMaterial!: THREE.ShaderMaterial;
   private foliageMaterial!: THREE.ShaderMaterial;
   private foliageGeometry!: THREE.BufferGeometry;
   private foliageColorIndex: Uint8Array = new Uint8Array(0);
@@ -200,13 +215,27 @@ export class TreeScene {
   private nebulaMaterial!: THREE.ShaderMaterial;
   private nebulaGeometry!: THREE.BufferGeometry;
   private nebulaRadNorm: Float32Array = new Float32Array(0);
+  private nebulaIsHII: Uint8Array = new Uint8Array(0);
   private dustLaneMaterial!: THREE.ShaderMaterial;
-  private galacticBulgeSprite!: THREE.Sprite;
-  private galacticBulgeMaterial!: THREE.SpriteMaterial;
-  private constellationLine!: THREE.LineSegments;
-  private constellationMaterial!: THREE.LineBasicMaterial;
+  private galacticCoreGroup!: THREE.Group;
+  private galacticCoreMaterials: THREE.ShaderMaterial[] = [];
+  private constellationLine!: THREE.Mesh;
+  private constellationMaterial!: THREE.ShaderMaterial;
+  private leoEdgeHighlights: Float32Array = new Float32Array(LEO_EDGES.length);
+  private leoScaledStarPositions: THREE.Vector3[] = LEO_STARS.map((s) => s.pos.clone());
   private leoStarGroup!: THREE.Group;
   private leoStarNodes: { sprite: THREE.Sprite; material: THREE.SpriteMaterial; baseScale: number; phase: number }[] = [];
+  private leoLayoutScale = 1.0;
+  private galaxyCardScale = 1.0;
+  private galaxyWaveProgress = -1;
+  private lastGalaxyWaveTime = -10;
+  private lastMeteorBeatBoost = -10;
+  private userTookGalaxyCamera = false;
+  private galaxySwayTime = 0;
+  private meteorHeadVec = new THREE.Vector3();
+  private meteorTailVec = new THREE.Vector3();
+  private meteorViewVec = new THREE.Vector3();
+  private meteorSideVec = new THREE.Vector3();
   private polaroidHaloGeometry = new THREE.PlaneGeometry(1.75, 2.05);
 
   private sparkleMaterial!: THREE.ShaderMaterial;
@@ -270,6 +299,8 @@ export class TreeScene {
     color: 0xe6bf72,
     metalness: 0.85,
     roughness: 0.22,
+    transparent: true,
+    depthWrite: true,
   });
   private polaroidBackTexture: THREE.CanvasTexture;
   private polaroidBackMaterial: THREE.MeshBasicMaterial;
@@ -346,7 +377,7 @@ export class TreeScene {
     this.controls.dampingFactor = 0.055;
     this.controls.enablePan = false;
     this.controls.minDistance = 5.4;
-    this.controls.maxDistance = 26;
+    this.controls.maxDistance = 32;
     this.controls.minPolarAngle = Math.PI * 0.12;
     this.controls.maxPolarAngle = Math.PI * 0.56;
     this.controls.autoRotate = !this.reducedMotion;
@@ -384,6 +415,8 @@ export class TreeScene {
     this.polaroidBackMaterial = new THREE.MeshBasicMaterial({
       map: this.polaroidBackTexture,
       toneMapped: true,
+      transparent: true,
+      depthWrite: true,
     });
     this.softGlowTexture = createSoftGlowTexture();
 
@@ -422,9 +455,99 @@ export class TreeScene {
     const yPos = aspect < 0.72 ? 1.05 : 1.08;
     this.savedOverviewPos.set(0, yPos, zDist);
     this.savedOverviewTarget.set(0, aspect < 0.72 ? 0.05 : -0.28, 0);
+    this.updateResponsiveLeoScale(aspect);
     if (immediate) {
       this.camera.position.copy(this.savedOverviewPos);
     }
+  }
+
+  private updateResponsiveLeoScale(aspect: number): void {
+    const nextLeoScale =
+      aspect >= 1.15
+        ? 1.0
+        : aspect < 0.72
+          ? THREE.MathUtils.clamp(aspect / 0.79, 0.54, 0.63)
+          : THREE.MathUtils.lerp(0.72, 1.0, (aspect - 0.72) / (1.15 - 0.72));
+    const nextCardScale = aspect < 0.72 ? 0.71 : aspect < 1.0 ? 0.86 : 1.0;
+
+    const changed =
+      Math.abs(nextLeoScale - this.leoLayoutScale) > 0.004 ||
+      Math.abs(nextCardScale - this.galaxyCardScale) > 0.004;
+    this.leoLayoutScale = nextLeoScale;
+    this.galaxyCardScale = nextCardScale;
+
+    if (changed && this.constellationLine && this.leoStarNodes.length === LEO_STARS.length) {
+      this.syncLeoConstellationGeometry();
+    }
+  }
+
+  private getScaledLeoStarPos(starIdx: number, out: THREE.Vector3): THREE.Vector3 {
+    const base = LEO_STARS[starIdx].pos;
+    out.copy(base).sub(GALAXY_CENTER).multiplyScalar(this.leoLayoutScale).add(GALAXY_CENTER);
+    return out;
+  }
+
+  private syncLeoConstellationGeometry(): void {
+    const pa = new THREE.Vector3();
+    for (let i = 0; i < LEO_STARS.length; i++) {
+      this.getScaledLeoStarPos(i, pa);
+      this.leoScaledStarPositions[i].copy(pa);
+      if (this.leoStarNodes[i]) {
+        this.leoStarNodes[i].sprite.position.copy(pa);
+      }
+    }
+
+    // Reposition existing Polaroids anchored to Leo stars so narrow mobile screens never clip Leo
+    let idx = 0;
+    const total = this.polaroidNodes.size;
+    for (const node of this.polaroidNodes.values()) {
+      const layout = this.computePolaroidLayout(idx, total);
+      node.galaxyPos.copy(layout.galaxyPos);
+      idx++;
+    }
+  }
+
+  private updateLeoConstellationRibbons(): void {
+    const posAttr = this.constellationLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const hlAttr = this.constellationLine.geometry.getAttribute('aHighlight') as THREE.BufferAttribute;
+    const edgeDir = this.meteorHeadVec;
+    const midPt = this.meteorTailVec;
+    const viewDir = this.meteorViewVec;
+    const side = this.meteorSideVec;
+
+    for (let idx = 0; idx < LEO_EDGES.length; idx++) {
+      const [a, b] = LEO_EDGES[idx];
+      const pa = this.leoScaledStarPositions[a];
+      const pb = this.leoScaledStarPositions[b];
+      const hl = this.leoEdgeHighlights[idx];
+
+      edgeDir.subVectors(pb, pa).normalize();
+      midPt.addVectors(pa, pb).multiplyScalar(0.5);
+      viewDir.subVectors(this.camera.position, midPt).normalize();
+      side.crossVectors(edgeDir, viewDir);
+      if (side.lengthSq() < 1e-4) {
+        side.set(0, 1, 0);
+      } else {
+        side.normalize();
+      }
+      const halfW = (0.038 + hl * 0.036) * THREE.MathUtils.lerp(0.82, 1.0, this.leoLayoutScale);
+      side.multiplyScalar(halfW);
+
+      const vBase = idx * 4;
+      // Recess starlight ribbons slightly behind the Polaroid hanging plane so lines never slice across photos
+      const zRecess = -0.18;
+      posAttr.setXYZ(vBase, pa.x - side.x, pa.y - side.y, pa.z + zRecess - side.z);
+      posAttr.setXYZ(vBase + 1, pa.x + side.x, pa.y + side.y, pa.z + zRecess + side.z);
+      posAttr.setXYZ(vBase + 2, pb.x - side.x, pb.y - side.y, pb.z + zRecess - side.z);
+      posAttr.setXYZ(vBase + 3, pb.x + side.x, pb.y + side.y, pb.z + zRecess + side.z);
+
+      hlAttr.setX(vBase, hl);
+      hlAttr.setX(vBase + 1, hl);
+      hlAttr.setX(vBase + 2, hl);
+      hlAttr.setX(vBase + 3, hl);
+    }
+    posAttr.needsUpdate = true;
+    hlAttr.needsUpdate = true;
   }
 
   private buildLights(): void {
@@ -477,13 +600,15 @@ export class TreeScene {
   }
 
   /**
-   * 2,800 distant 360° background astronomical stars surrounding the entire scene
+   * 2,800 distant 360° circular pinpoint astronomical stars surrounding the entire scene
    */
   private buildDeepStarfield(): void {
     const count = 2800;
     const rand = seededRandom(44219);
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
+    const sizes = new Float32Array(count);
+    const phases = new Float32Array(count);
 
     const starTints = [
       new THREE.Color('#eef3ff'),
@@ -501,70 +626,122 @@ export class TreeScene {
       positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
 
       const tint = starTints[i % starTints.length];
-      const mag = Math.pow(rand(), 2.2);
-      const bright = 0.22 + mag * 0.78;
+      const mag = Math.pow(rand(), 2.4);
+      const bright = 0.24 + mag * 0.86;
       colors[i * 3] = tint.r * bright;
       colors[i * 3 + 1] = tint.g * bright;
       colors[i * 3 + 2] = tint.b * bright;
+      sizes[i] = 0.48 + mag * 1.45;
+      phases[i] = rand();
     }
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
 
-    const mat = new THREE.PointsMaterial({
-      size: 0.15,
-      vertexColors: true,
+    this.deepStarMaterial = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.82,
       depthWrite: false,
-      sizeAttenuation: true,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uMorph: { value: 0 },
+        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+      },
+      vertexShader: DEEP_STAR_VERTEX_SHADER,
+      fragmentShader: DEEP_STAR_FRAGMENT_SHADER,
     });
-    this.scene.add(new THREE.Points(geo, mat));
+    this.scene.add(new THREE.Points(geo, this.deepStarMaterial));
   }
 
   /**
-   * 3 subtle, quiet shooting stars gliding silently across the upper dark cosmos in Galaxy mode
+   * 5 tapered ionized-tail shooting stars arcing frequently across the visible upper night sky in Galaxy mode
    */
   private buildShootingStars(): void {
     const rand = seededRandom(60606);
-    for (let i = 0; i < 3; i++) {
+    const tailPalette = this.getMeteorColors(this.theme.id);
+    for (let i = 0; i < 5; i++) {
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3));
-      const material = new THREE.LineBasicMaterial({
-        color: 0xe6f0ff,
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12), 3));
+      geo.setAttribute(
+        'uv',
+        new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 0, 1, 1], 2)
+      );
+      geo.setIndex([0, 2, 1, 1, 2, 3]);
+
+      const material = new THREE.ShaderMaterial({
         transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
         depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+        uniforms: {
+          uOpacity: { value: 0 },
+          uHeadColor: { value: tailPalette.head.clone() },
+          uTailColor: { value: tailPalette.tail.clone() },
+        },
+        vertexShader: METEOR_VERTEX_SHADER,
+        fragmentShader: METEOR_FRAGMENT_SHADER,
       });
-      const line = new THREE.Line(geo, material);
-      this.scene.add(line);
+
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      this.scene.add(mesh);
 
       const m: MeteorState = {
-        line,
+        mesh,
         material,
         start: new THREE.Vector3(),
         dir: new THREE.Vector3(),
-        length: 3.0,
+        length: 5.2,
+        width: 0.11,
         speed: 22,
-        progress: 2,
-        cooldown: 1.8 + i * 3.4 + rand() * 2.5,
+        maxTravel: 20,
+        progress: 0,
+        cooldown: 0.55 + i * 1.45 + rand() * 0.9,
       };
       this.resetMeteor(m, rand);
       this.meteors.push(m);
     }
   }
 
+  private getMeteorColors(themeId: ThemeId): { head: THREE.Color; tail: THREE.Color } {
+    if (themeId === 'aurora-frost') {
+      return { head: new THREE.Color('#eef9ff'), tail: new THREE.Color('#6cd4e8') };
+    }
+    if (themeId === 'velvet-hearth') {
+      return { head: new THREE.Color('#fff1dc'), tail: new THREE.Color('#e08a6c') };
+    }
+    return { head: new THREE.Color('#f4f8ff'), tail: new THREE.Color('#9ec4f5') };
+  }
+
   private resetMeteor(m: MeteorState, rand: () => number): void {
-    const angle = rand() * Math.PI * 2;
-    const dist = 24 + rand() * 20;
-    m.start.set(Math.cos(angle) * dist, 8 + rand() * 12, Math.sin(angle) * dist);
+    // Anchor meteor trajectories across the upper sky arc in front of the current camera view
+    const camAzimuth = Math.atan2(this.camera.position.x, this.camera.position.z);
+    const skyAzimuth = camAzimuth + Math.PI + (rand() - 0.5) * 1.45;
+    const dist = 24 + rand() * 14;
+    const startY = 7.5 + rand() * 8.5;
+    m.start.set(Math.sin(skyAzimuth) * dist, startY, Math.cos(skyAzimuth) * dist);
+
+    // Tangential downward glide across the screen (left-to-right or right-to-left)
+    const sweepSign = rand() > 0.5 ? 1 : -1;
+    const tangentX = Math.cos(skyAzimuth) * sweepSign;
+    const tangentZ = -Math.sin(skyAzimuth) * sweepSign;
     m.dir
-      .set((rand() - 0.5) * 1.4, -0.45 - rand() * 0.4, (rand() - 0.5) * 1.4)
+      .set(
+        tangentX * (0.85 + rand() * 0.45),
+        -0.38 - rand() * 0.34,
+        tangentZ * (0.85 + rand() * 0.45)
+      )
       .normalize();
-    m.length = 2.4 + rand() * 2.2;
-    m.speed = 18 + rand() * 14;
+
+    m.length = 4.6 + rand() * 3.2;
+    m.width = 0.095 + rand() * 0.048;
+    m.speed = 21 + rand() * 13;
+    m.maxTravel = 18 + rand() * 9;
     m.progress = 0;
   }
 
@@ -630,67 +807,159 @@ export class TreeScene {
     this.coreGlowSprite.scale.set(4.4, 6.4, 1);
     this.scene.add(this.coreGlowSprite);
 
-    // Warm outer elliptical galactic bulge halo (gives the Milky Way core volumetric depth)
-    this.galacticBulgeMaterial = new THREE.SpriteMaterial({
-      map: this.softGlowTexture,
-      color: new THREE.Color('#c88e52'),
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.galacticBulgeSprite = new THREE.Sprite(this.galacticBulgeMaterial);
-    this.galacticBulgeSprite.position.copy(GALAXY_CENTER);
-    this.galacticBulgeSprite.scale.set(11.5, 4.6, 1);
-    this.scene.add(this.galacticBulgeSprite);
+    // Continuous GPU Volumetric Silk-Nebula Spiral Galaxy Disk (aligned strictly to GALAXY_TILT)
+    const corePalette = this.getGalacticCoreColors(this.theme.id);
+    this.galacticCoreGroup = new THREE.Group();
+    this.galacticCoreGroup.position.copy(GALAXY_CENTER);
+    this.galacticCoreGroup.rotation.copy(GALAXY_TILT);
+    this.galacticCoreGroup.visible = false;
 
-    // Canonical Leo (狮子座) constellation line segments & 9 gleaming principal stars in Galaxy mode
-    const leoPositions = new Float32Array(LEO_EDGES.length * 2 * 3);
-    LEO_EDGES.forEach(([a, b], idx) => {
-      const pa = LEO_STARS[a].pos;
-      const pb = LEO_STARS[b].pos;
-      leoPositions[idx * 6] = pa.x;
-      leoPositions[idx * 6 + 1] = pa.y;
-      leoPositions[idx * 6 + 2] = pa.z;
-      leoPositions[idx * 6 + 3] = pb.x;
-      leoPositions[idx * 6 + 4] = pb.y;
-      leoPositions[idx * 6 + 5] = pb.z;
-    });
+    const corePlaneSpecs = [
+      { size: 29.0, rotX: 0, rotY: 0, rotZ: 0, opacityScale: 0.78 },
+      { size: 18.6, rotX: 0.24, rotY: 0.0, rotZ: 0.14, opacityScale: 0.28 },
+    ];
+    for (const spec of corePlaneSpecs) {
+      const mat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uTime: { value: 0 },
+          uMorph: { value: 0 },
+          uBass: { value: 0 },
+          uBeat: { value: 0 },
+          uWaveProgress: { value: -1 },
+          uCoreColor: { value: corePalette.core.clone() },
+          uArmColor: { value: corePalette.arm.clone() },
+          uHiiColor: { value: corePalette.hii.clone() },
+          uOuterColor: { value: corePalette.outer.clone() },
+          uDiskRadius: { value: spec.size * 0.5 },
+          uOpacityScale: { value: spec.opacityScale },
+        },
+        vertexShader: GALACTIC_CORE_VERTEX_SHADER,
+        fragmentShader: GALACTIC_CORE_FRAGMENT_SHADER,
+      });
+      const diskGeo = new THREE.PlaneGeometry(spec.size, spec.size);
+      // Bake -PI/2 into geometry so vertex position.xz maps identically to buildFoliageParticles disk-local (x, z)
+      diskGeo.rotateX(-Math.PI / 2);
+      const mesh = new THREE.Mesh(diskGeo, mat);
+      mesh.rotation.set(spec.rotX, spec.rotY, spec.rotZ);
+      mesh.renderOrder = -2;
+      this.galacticCoreGroup.add(mesh);
+      this.galacticCoreMaterials.push(mat);
+    }
+    this.scene.add(this.galacticCoreGroup);
+
+    // Canonical Leo (狮子座) 3D camera-facing luminous starlight ribbons (replaces 1px WebGL lines)
+    const edgeCount = LEO_EDGES.length;
+    const ribbonPositions = new Float32Array(edgeCount * 4 * 3);
+    const ribbonUvs = new Float32Array(edgeCount * 4 * 2);
+    const ribbonEdgeIdx = new Float32Array(edgeCount * 4);
+    const ribbonHighlight = new Float32Array(edgeCount * 4);
+    const ribbonIndices: number[] = [];
+
+    for (let idx = 0; idx < edgeCount; idx++) {
+      const vBase = idx * 4;
+      ribbonUvs[vBase * 2] = 0;
+      ribbonUvs[vBase * 2 + 1] = 0;
+      ribbonUvs[(vBase + 1) * 2] = 0;
+      ribbonUvs[(vBase + 1) * 2 + 1] = 1;
+      ribbonUvs[(vBase + 2) * 2] = 1;
+      ribbonUvs[(vBase + 2) * 2 + 1] = 0;
+      ribbonUvs[(vBase + 3) * 2] = 1;
+      ribbonUvs[(vBase + 3) * 2 + 1] = 1;
+
+      ribbonEdgeIdx[vBase] = idx;
+      ribbonEdgeIdx[vBase + 1] = idx;
+      ribbonEdgeIdx[vBase + 2] = idx;
+      ribbonEdgeIdx[vBase + 3] = idx;
+
+      ribbonIndices.push(vBase, vBase + 2, vBase + 1, vBase + 1, vBase + 2, vBase + 3);
+    }
+
     const constGeo = new THREE.BufferGeometry();
-    constGeo.setAttribute('position', new THREE.BufferAttribute(leoPositions, 3));
-    this.constellationMaterial = new THREE.LineBasicMaterial({
-      color: new THREE.Color('#e8d9b8'),
+    constGeo.setAttribute('position', new THREE.BufferAttribute(ribbonPositions, 3));
+    constGeo.setAttribute('uv', new THREE.BufferAttribute(ribbonUvs, 2));
+    constGeo.setAttribute('aEdgeIdx', new THREE.BufferAttribute(ribbonEdgeIdx, 1));
+    constGeo.setAttribute('aHighlight', new THREE.BufferAttribute(ribbonHighlight, 1));
+    constGeo.setIndex(ribbonIndices);
+
+    const constColors = this.getConstellationColors(this.theme.id);
+    this.constellationMaterial = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uMorph: { value: 0 },
+        uMid: { value: 0 },
+        uColor: { value: constColors.base },
+        uHighlightColor: { value: constColors.highlight },
+      },
+      vertexShader: CONSTELLATION_VERTEX_SHADER,
+      fragmentShader: CONSTELLATION_FRAGMENT_SHADER,
     });
-    this.constellationLine = new THREE.LineSegments(constGeo, this.constellationMaterial);
+    this.constellationLine = new THREE.Mesh(constGeo, this.constellationMaterial);
     this.constellationLine.frustumCulled = false;
+    this.constellationLine.renderOrder = 1;
     this.scene.add(this.constellationLine);
 
-    // 9 crisp 4-point diffraction-spiked astronomical star nodes marking Leo's exact skeleton
+    // 9 crisp astrolabe-ringed 8-point diffraction-spiked star nodes marking Leo's exact skeleton
     const leoStarCanvas = document.createElement('canvas');
-    leoStarCanvas.width = 128;
-    leoStarCanvas.height = 128;
+    leoStarCanvas.width = 256;
+    leoStarCanvas.height = 256;
     const sCtx = leoStarCanvas.getContext('2d')!;
-    const cx = 64;
-    const sGrad = sCtx.createRadialGradient(cx, cx, 1, cx, cx, 42);
-    sGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
-    sGrad.addColorStop(0.16, 'rgba(255, 252, 240, 0.88)');
-    sGrad.addColorStop(0.42, 'rgba(220, 236, 255, 0.25)');
-    sGrad.addColorStop(1.0, 'rgba(200, 225, 255, 0.0)');
-    sCtx.fillStyle = sGrad;
-    sCtx.fillRect(0, 0, 128, 128);
+    const cx = 128;
 
-    // Sharp astronomical 4-point diffraction spikes
-    sCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-    sCtx.lineWidth = 2.0;
+    const sGrad = sCtx.createRadialGradient(cx, cx, 2, cx, cx, 78);
+    sGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    sGrad.addColorStop(0.14, 'rgba(255, 252, 240, 0.92)');
+    sGrad.addColorStop(0.36, 'rgba(218, 236, 255, 0.28)');
+    sGrad.addColorStop(1.0, 'rgba(195, 224, 255, 0.0)');
+    sCtx.fillStyle = sGrad;
+    sCtx.fillRect(0, 0, 256, 256);
+
+    // Delicate celestial astrolabe ring framing each principal star
+    sCtx.strokeStyle = 'rgba(255, 244, 214, 0.42)';
+    sCtx.lineWidth = 1.6;
     sCtx.beginPath();
-    sCtx.moveTo(cx, 6);
-    sCtx.lineTo(cx, 122);
-    sCtx.moveTo(6, cx);
-    sCtx.lineTo(122, cx);
+    sCtx.arc(cx, cx, 42, 0, Math.PI * 2);
+    sCtx.stroke();
+
+    // Primary 4-point diffraction spikes
+    const hGrad = sCtx.createLinearGradient(12, cx, 244, cx);
+    hGrad.addColorStop(0.0, 'rgba(255,255,255,0)');
+    hGrad.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+    hGrad.addColorStop(1.0, 'rgba(255,255,255,0)');
+    sCtx.strokeStyle = hGrad;
+    sCtx.lineWidth = 2.6;
+    sCtx.beginPath();
+    sCtx.moveTo(12, cx);
+    sCtx.lineTo(244, cx);
+    sCtx.stroke();
+
+    const vGrad = sCtx.createLinearGradient(cx, 12, cx, 244);
+    vGrad.addColorStop(0.0, 'rgba(255,255,255,0)');
+    vGrad.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+    vGrad.addColorStop(1.0, 'rgba(255,255,255,0)');
+    sCtx.strokeStyle = vGrad;
+    sCtx.lineWidth = 2.6;
+    sCtx.beginPath();
+    sCtx.moveTo(cx, 12);
+    sCtx.lineTo(cx, 244);
+    sCtx.stroke();
+
+    // Secondary delicate diagonal diamond micro-rays
+    sCtx.strokeStyle = 'rgba(240, 248, 255, 0.48)';
+    sCtx.lineWidth = 1.5;
+    sCtx.beginPath();
+    sCtx.moveTo(cx - 46, cx - 46);
+    sCtx.lineTo(cx + 46, cx + 46);
+    sCtx.moveTo(cx + 46, cx - 46);
+    sCtx.lineTo(cx - 46, cx + 46);
     sCtx.stroke();
 
     const leoStarTex = new THREE.CanvasTexture(leoStarCanvas);
@@ -698,6 +967,7 @@ export class TreeScene {
     this.proceduralTextures.push(leoStarTex);
 
     this.leoStarGroup = new THREE.Group();
+    const pa = new THREE.Vector3();
     LEO_STARS.forEach((star, idx) => {
       const mat = new THREE.SpriteMaterial({
         map: leoStarTex,
@@ -708,9 +978,12 @@ export class TreeScene {
         depthWrite: false,
       });
       const sprite = new THREE.Sprite(mat);
-      sprite.position.copy(star.pos);
-      const baseScale = 0.68 * star.magnitude;
+      this.getScaledLeoStarPos(idx, pa);
+      this.leoScaledStarPositions[idx].copy(pa);
+      sprite.position.copy(pa);
+      const baseScale = 0.88 * star.magnitude;
       sprite.scale.setScalar(baseScale);
+      sprite.renderOrder = 14;
       this.leoStarGroup.add(sprite);
       this.leoStarNodes.push({ sprite, material: mat, baseScale, phase: idx * 1.13 });
     });
@@ -1008,7 +1281,6 @@ export class TreeScene {
     this.foliageGalaxyRad = new Float32Array(count);
 
     const needlePalette = this.theme.needleColors.map((hex) => new THREE.Color(hex));
-    const tmp = new THREE.Vector3();
     const cTmp = new THREE.Color();
 
     const tiers = 9;
@@ -1066,12 +1338,10 @@ export class TreeScene {
         thickness = (1.8 * Math.exp(-haloR * 0.22) + 0.65) * (rand() - 0.5) * 2.0;
       }
 
-      tmp.set(Math.cos(gTheta) * gRadius, thickness, Math.sin(gTheta) * gRadius);
-      applyGalaxyTilt(tmp);
-
-      galaxyPositions[i * 3] = tmp.x;
-      galaxyPositions[i * 3 + 1] = tmp.y;
-      galaxyPositions[i * 3 + 2] = tmp.z;
+      // Store in disk-local coordinates; shader performs coaxial galactic rotation + tilt
+      galaxyPositions[i * 3] = Math.cos(gTheta) * gRadius;
+      galaxyPositions[i * 3 + 1] = thickness;
+      galaxyPositions[i * 3 + 2] = Math.sin(gTheta) * gRadius;
 
       const cIdx = Math.min(3, Math.floor(alongBranch * 3.6 + rand() * 0.6));
       this.foliageColorIndex[i] = cIdx;
@@ -1113,6 +1383,9 @@ export class TreeScene {
         uEnergy: { value: 0 },
         uBeat: { value: 0 },
         uReveal: { value: this.revealCurrent },
+        uWaveProgress: { value: -1 },
+        uGalaxyTilt: { value: GALAXY_TILT_MATRIX },
+        uGalaxyCenter: { value: GALAXY_CENTER },
       },
       vertexShader: FOLIAGE_VERTEX_SHADER,
       fragmentShader: FOLIAGE_FRAGMENT_SHADER,
@@ -1138,8 +1411,8 @@ export class TreeScene {
     const phases = new Float32Array(count);
     const opacities = new Float32Array(count);
     this.nebulaRadNorm = new Float32Array(count);
+    this.nebulaIsHII = new Uint8Array(count);
 
-    const tmp = new THREE.Vector3();
     const cTmp = new THREE.Color();
 
     for (let i = 0; i < count; i++) {
@@ -1147,25 +1420,30 @@ export class TreeScene {
       const radNorm = Math.pow(rand(), 0.78);
       const r = 0.45 + radNorm * 11.2;
       const spiralTwist = Math.log(1 + r * 0.62) * 2.45;
-      const spread = (rand() - 0.5) * (0.45 + radNorm * 0.62);
+      const isHII = i % 7 === 0 && radNorm > 0.16 && radNorm < 0.78 ? 1 : 0;
+      const spreadScale = isHII ? 0.24 + radNorm * 0.28 : 0.45 + radNorm * 0.62;
+      const spread = (rand() - 0.5) * spreadScale;
       const theta = arm * Math.PI + spiralTwist + spread;
-      const y = (rand() - 0.5) * (0.75 * Math.exp(-r * 0.34) + 0.32);
-      tmp.set(Math.cos(theta) * r, y, Math.sin(theta) * r);
-      applyGalaxyTilt(tmp);
-
-      positions[i * 3] = tmp.x;
-      positions[i * 3 + 1] = tmp.y;
-      positions[i * 3 + 2] = tmp.z;
+      const y = (rand() - 0.5) * (0.75 * Math.exp(-r * 0.34) + (isHII ? 0.18 : 0.32));
+      // Store disk-local coordinates; shader rotates coaxially before applying GALAXY_TILT
+      positions[i * 3] = Math.cos(theta) * r;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = Math.sin(theta) * r;
 
       this.nebulaRadNorm[i] = radNorm;
-      this.computeNebulaWispColor(radNorm, this.theme.id, cTmp);
+      this.nebulaIsHII[i] = isHII;
+      this.computeNebulaWispColor(radNorm, this.theme.id, isHII > 0, cTmp);
       colors[i * 3] = cTmp.r;
       colors[i * 3 + 1] = cTmp.g;
       colors[i * 3 + 2] = cTmp.b;
 
-      sizes[i] = 3.2 + rand() * 5.4;
+      sizes[i] = isHII ? 2.1 + rand() * 2.4 : 3.2 + rand() * 5.4;
       phases[i] = rand();
-      opacities[i] = radNorm < 0.24 ? 0.16 + rand() * 0.08 : 0.085 + rand() * 0.075;
+      opacities[i] = isHII
+        ? 0.13 + rand() * 0.07
+        : radNorm < 0.26
+          ? 0.045 + rand() * 0.035
+          : 0.08 + rand() * 0.065;
     }
 
     this.nebulaGeometry = new THREE.BufferGeometry();
@@ -1183,7 +1461,11 @@ export class TreeScene {
         uTime: { value: 0 },
         uMorph: { value: 0 },
         uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+        uMid: { value: 0 },
+        uWaveProgress: { value: -1 },
         uCloudMap: { value: cloudTex },
+        uGalaxyTilt: { value: GALAXY_TILT_MATRIX },
+        uGalaxyCenter: { value: GALAXY_CENTER },
       },
       vertexShader: NEBULA_VERTEX_SHADER,
       fragmentShader: NEBULA_FRAGMENT_SHADER,
@@ -1207,12 +1489,10 @@ export class TreeScene {
       const spiralTwist = Math.log(1 + r * 0.62) * 2.45 - 0.26;
       const theta = arm * Math.PI + spiralTwist + (rand() - 0.5) * 0.28;
       const y = (rand() - 0.5) * 0.26;
-      tmp.set(Math.cos(theta) * r, y, Math.sin(theta) * r);
-      applyGalaxyTilt(tmp);
-
-      dustPos[i * 3] = tmp.x;
-      dustPos[i * 3 + 1] = tmp.y;
-      dustPos[i * 3 + 2] = tmp.z;
+      // Store disk-local coordinates so dark dust rifts stay permanently locked to the inner spiral edge
+      dustPos[i * 3] = Math.cos(theta) * r;
+      dustPos[i * 3 + 1] = y;
+      dustPos[i * 3 + 2] = Math.sin(theta) * r;
 
       dustCol[i * 3] = 0.01;
       dustCol[i * 3 + 1] = 0.012;
@@ -1237,7 +1517,11 @@ export class TreeScene {
         uTime: { value: 0 },
         uMorph: { value: 0 },
         uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+        uMid: { value: 0 },
+        uWaveProgress: { value: -1 },
         uCloudMap: { value: cloudTex },
+        uGalaxyTilt: { value: GALAXY_TILT_MATRIX },
+        uGalaxyCenter: { value: GALAXY_CENTER },
       },
       vertexShader: NEBULA_VERTEX_SHADER,
       fragmentShader: NEBULA_FRAGMENT_SHADER,
@@ -1246,7 +1530,70 @@ export class TreeScene {
     this.scene.add(new THREE.Points(dustGeo, this.dustLaneMaterial));
   }
 
-  private computeNebulaWispColor(radNorm: number, themeId: ThemeId, out: THREE.Color): void {
+  private getGalacticCoreColors(themeId: ThemeId): {
+    core: THREE.Color;
+    arm: THREE.Color;
+    hii: THREE.Color;
+    outer: THREE.Color;
+  } {
+    if (themeId === 'aurora-frost') {
+      return {
+        core: new THREE.Color('#cceeff'),
+        arm: new THREE.Color('#2ab5c9'),
+        hii: new THREE.Color('#6a64d9'),
+        outer: new THREE.Color('#133368'),
+      };
+    }
+    if (themeId === 'velvet-hearth') {
+      return {
+        core: new THREE.Color('#f7bc80'),
+        arm: new THREE.Color('#b34572'),
+        hii: new THREE.Color('#e37e58'),
+        outer: new THREE.Color('#381d59'),
+      };
+    }
+    return {
+      core: new THREE.Color('#f0c47f'),
+      arm: new THREE.Color('#3c78de'),
+      hii: new THREE.Color('#c74f7a'),
+      outer: new THREE.Color('#15295c'),
+    };
+  }
+
+  private getConstellationColors(themeId: ThemeId): { base: THREE.Color; highlight: THREE.Color } {
+    if (themeId === 'aurora-frost') {
+      return { base: new THREE.Color('#a4d4f8'), highlight: new THREE.Color('#e6f8ff') };
+    }
+    if (themeId === 'velvet-hearth') {
+      return { base: new THREE.Color('#e6c4aa'), highlight: new THREE.Color('#ffe5bd') };
+    }
+    return { base: new THREE.Color('#d8c8a4'), highlight: new THREE.Color('#ffe8b6') };
+  }
+
+  private computeNebulaWispColor(
+    radNorm: number,
+    themeId: ThemeId,
+    isHII: boolean,
+    out: THREE.Color
+  ): void {
+    if (isHII) {
+      // Restrained Hubble/JWST H-II star-forming emission knots nestled along the primary spiral ridges
+      const hiiA =
+        themeId === 'aurora-frost'
+          ? new THREE.Color('#2fa3ad')
+          : themeId === 'velvet-hearth'
+            ? new THREE.Color('#b64c6b')
+            : new THREE.Color('#a04a6c');
+      const hiiB =
+        themeId === 'aurora-frost'
+          ? new THREE.Color('#4d78cc')
+          : themeId === 'velvet-hearth'
+            ? new THREE.Color('#c87c4b')
+            : new THREE.Color('#4378c4');
+      out.copy(hiiA).lerp(hiiB, radNorm > 0.48 ? 0.62 : 0.22);
+      return;
+    }
+
     const core =
       themeId === 'aurora-frost'
         ? new THREE.Color('#8bb8db')
@@ -1283,6 +1630,7 @@ export class TreeScene {
     const galaxyColors = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
+    const inDisk = new Float32Array(count);
 
     const palette = this.theme.lightColors.map((hex) => new THREE.Color(hex));
     // Authentic astrophotography 1st-magnitude star temperatures (Sirius blue, pure white, champagne gold, Betelgeuse amber)
@@ -1310,14 +1658,16 @@ export class TreeScene {
         const a = rand() * Math.PI * 2;
         const elev = (rand() - 0.5) * 13;
         tmp.set(Math.cos(a) * d, elev, Math.sin(a) * d);
+        inDisk[i] = 0.0;
       } else {
         const arm = i % 2;
         const gR = 0.65 + Math.pow(rand(), 0.74) * 11.4;
         const spiralTwist = Math.log(1 + gR * 0.62) * 2.45;
         const gTheta = arm * Math.PI + spiralTwist + (rand() - 0.5) * 0.52;
         const gY = (rand() - 0.5) * (1.25 * Math.exp(-gR * 0.3) + 0.48);
+        // Disk-local coordinates for coaxial rotation in shader
         tmp.set(Math.cos(gTheta) * gR, gY, Math.sin(gTheta) * gR);
-        applyGalaxyTilt(tmp);
+        inDisk[i] = 1.0;
       }
 
       galaxyPositions[i * 3] = tmp.x;
@@ -1346,6 +1696,7 @@ export class TreeScene {
     this.sparkleGeometry.setAttribute('aGalaxyColor', new THREE.BufferAttribute(galaxyColors, 3));
     this.sparkleGeometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
     this.sparkleGeometry.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    this.sparkleGeometry.setAttribute('aInDisk', new THREE.BufferAttribute(inDisk, 1));
 
     this.sparkleMaterial = new THREE.ShaderMaterial({
       transparent: true,
@@ -1360,6 +1711,8 @@ export class TreeScene {
         uTreble: { value: 0 },
         uBeat: { value: 0 },
         uReveal: { value: this.revealCurrent },
+        uGalaxyTilt: { value: GALAXY_TILT_MATRIX },
+        uGalaxyCenter: { value: GALAXY_CENTER },
       },
       vertexShader: SPARKLE_VERTEX_SHADER,
       fragmentShader: SPARKLE_FRAGMENT_SHADER,
@@ -1459,7 +1812,6 @@ export class TreeScene {
     const galaxyPositions = new Float32Array(count * 3);
     const offsets = new Float32Array(count);
     const sizes = new Float32Array(count);
-    const tmp = new THREE.Vector3();
 
     for (let i = 0; i < count; i++) {
       const t = i / (count - 1);
@@ -1473,15 +1825,12 @@ export class TreeScene {
       treePositions[i * 3 + 1] = y + (rand() - 0.5) * 0.1;
       treePositions[i * 3 + 2] = Math.sin(angle) * r;
 
-      // Delicate translucent cosmic dust orbits framing the Milky Way (subtle & mysterious, not bright neon hoops)
+      // Delicate translucent cosmic dust orbits framing the Milky Way (disk-local coords for coaxial spin)
       const gAngle = t * Math.PI * 4 + strand;
       const ringR = i % 2 === 0 ? 4.6 + (rand() - 0.5) * 0.55 : 8.1 + (rand() - 0.5) * 0.7;
-      tmp.set(Math.cos(gAngle) * ringR, (rand() - 0.5) * 0.35, Math.sin(gAngle) * ringR);
-      applyGalaxyTilt(tmp);
-
-      galaxyPositions[i * 3] = tmp.x;
-      galaxyPositions[i * 3 + 1] = tmp.y;
-      galaxyPositions[i * 3 + 2] = tmp.z;
+      galaxyPositions[i * 3] = Math.cos(gAngle) * ringR;
+      galaxyPositions[i * 3 + 1] = (rand() - 0.5) * 0.35;
+      galaxyPositions[i * 3 + 2] = Math.sin(gAngle) * ringR;
 
       offsets[i] = t;
       sizes[i] = 1.0 + rand() * 1.65;
@@ -1506,6 +1855,8 @@ export class TreeScene {
         uBeat: { value: 0 },
         uReveal: { value: this.revealCurrent },
         uColor: { value: new THREE.Color(this.theme.ribbonColor) },
+        uGalaxyTilt: { value: GALAXY_TILT_MATRIX },
+        uGalaxyCenter: { value: GALAXY_CENTER },
       },
       vertexShader: RIBBON_VERTEX_SHADER,
       fragmentShader: RIBBON_FRAGMENT_SHADER,
@@ -1731,7 +2082,7 @@ export class TreeScene {
   }
 
   private buildCrownStar(): void {
-    const apexY = TREE_BASE_Y + TREE_HEIGHT + 0.52;
+    const apexY = TREE_BASE_Y + TREE_HEIGHT + 0.38;
     this.crownStarRig = buildLuxuryCrownStar(apexY, this.theme);
     this.starGroup = this.crownStarRig.starGroup;
 
@@ -1757,9 +2108,9 @@ export class TreeScene {
   }
 
   private buildSnowfall(): void {
-    const fineSnowCount = 1620;
-    const crystalFlakeCount = 210;
-    const bokehFlakeCount = 190;
+    const fineSnowCount = 1900;
+    const crystalFlakeCount = 420;
+    const bokehFlakeCount = 260;
     const snowCount = fineSnowCount + crystalFlakeCount + bokehFlakeCount;
     const emberCount = 360;
     const count = snowCount + emberCount;
@@ -1856,6 +2207,7 @@ export class TreeScene {
         existing.treePos.copy(layout.treePos);
         existing.treeRot.copy(layout.treeRot);
         existing.galaxyPos.copy(layout.galaxyPos);
+        existing.leoStarIndex = layout.leoStarIndex;
 
         if (existing.signature !== signature) {
           const nextTex = await createPolaroidTexture(item.thumbUrl, item.caption, item.date, maxAniso);
@@ -1883,19 +2235,24 @@ export class TreeScene {
         color: new THREE.Color('#f7efe2'),
         map: frontTexture,
         toneMapped: true,
+        transparent: true,
+        depthWrite: true,
       });
 
       const frontMesh = new THREE.Mesh(this.polaroidGeometry, frontMaterial);
       frontMesh.userData.photoId = item.id;
+      frontMesh.renderOrder = 12;
 
       const backMesh = new THREE.Mesh(this.polaroidGeometry, this.polaroidBackMaterial);
       backMesh.rotation.y = Math.PI;
       backMesh.position.z = -0.012;
       backMesh.userData.photoId = item.id;
+      backMesh.renderOrder = 12;
 
       const clasp = new THREE.Mesh(this.claspGeometry, this.claspMaterial);
       clasp.position.set(0, 0.63, 0.004);
       clasp.userData.photoId = item.id;
+      clasp.renderOrder = 13;
 
       // Subtle starlight back-halo that blooms softly behind each Polaroid only in Galaxy mode
       const haloMaterial = new THREE.MeshBasicMaterial({
@@ -1908,6 +2265,7 @@ export class TreeScene {
       });
       const haloMesh = new THREE.Mesh(this.polaroidHaloGeometry, haloMaterial);
       haloMesh.position.z = -0.028;
+      haloMesh.renderOrder = 11;
 
       group.add(frontMesh, backMesh, clasp, haloMesh);
       group.position.copy(layout.treePos);
@@ -1924,6 +2282,7 @@ export class TreeScene {
         treePos: layout.treePos,
         treeRot: layout.treeRot,
         galaxyPos: layout.galaxyPos,
+        leoStarIndex: layout.leoStarIndex,
         phase: (i * 1.37) % (Math.PI * 2),
         hoverAmount: 0,
         signature,
@@ -1935,6 +2294,7 @@ export class TreeScene {
     treePos: THREE.Vector3;
     treeRot: THREE.Euler;
     galaxyPos: THREE.Vector3;
+    leoStarIndex: number;
   } {
     const frac = total <= 1 ? 0.45 : index / Math.max(1, total - 1);
     const h = 0.14 + frac * 0.66;
@@ -1952,16 +2312,18 @@ export class TreeScene {
     // Anchor the first 9 Polaroid memories directly beneath Leo's 9 principal stars so each
     // Polaroid's golden clasp hangs right on a star of the Lion; overflow photos orbit gently outside!
     let galaxyPos: THREE.Vector3;
+    let leoStarIndex = -1;
     if (index < LEO_PHOTO_STAR_ORDER.length) {
       const starIdx = LEO_PHOTO_STAR_ORDER[index];
-      const anchor = LEO_STARS[starIdx].pos;
-      // Hang Polaroid neatly from the star (clasp sits right at the star beacon!)
-      galaxyPos = new THREE.Vector3(anchor.x, anchor.y - 0.62, anchor.z + 0.14);
+      leoStarIndex = starIdx;
+      const anchor = this.getScaledLeoStarPos(starIdx, new THREE.Vector3());
+      // Hang Polaroid neatly from the star slightly forward of the constellation ribbon plane
+      galaxyPos = new THREE.Vector3(anchor.x, anchor.y - 0.62 * this.galaxyCardScale, anchor.z + 0.42);
     } else {
       const extraIdx = index - LEO_PHOTO_STAR_ORDER.length;
       const extraTotal = Math.max(1, total - LEO_PHOTO_STAR_ORDER.length);
       const gAngle = (extraIdx / extraTotal) * Math.PI * 2 + 0.5;
-      const ringRadius = 8.4 + (extraIdx % 2) * 1.1;
+      const ringRadius = (8.4 + (extraIdx % 2) * 1.1) * this.leoLayoutScale;
       const localOrbit = new THREE.Vector3(
         Math.cos(gAngle) * ringRadius,
         0.4 + Math.sin(extraIdx * 1.7) * 0.9,
@@ -1970,7 +2332,7 @@ export class TreeScene {
       galaxyPos = applyGalaxyTilt(localOrbit);
     }
 
-    return { treePos, treeRot, galaxyPos };
+    return { treePos, treeRot, galaxyPos, leoStarIndex };
   }
 
   public setTheme(themeId: ThemeId): void {
@@ -1995,12 +2357,21 @@ export class TreeScene {
     this.crownStarRig.updateTheme(next);
     this.ringLightsRig.updateTheme(next);
     this.starFlareMaterial.uniforms.uColor.value.set(next.starColor);
-    this.galacticBulgeMaterial.color.set(
-      themeId === 'aurora-frost' ? '#70a8d8' : themeId === 'velvet-hearth' ? '#d4825a' : '#c88e52'
-    );
-    this.constellationMaterial.color.set(
-      themeId === 'aurora-frost' ? '#b8ddf8' : themeId === 'velvet-hearth' ? '#ebd0b8' : '#e2d2b0'
-    );
+    const corePalette = this.getGalacticCoreColors(themeId);
+    for (const mat of this.galacticCoreMaterials) {
+      mat.uniforms.uCoreColor.value.copy(corePalette.core);
+      mat.uniforms.uArmColor.value.copy(corePalette.arm);
+      mat.uniforms.uHiiColor.value.copy(corePalette.hii);
+      mat.uniforms.uOuterColor.value.copy(corePalette.outer);
+    }
+    const constColors = this.getConstellationColors(themeId);
+    this.constellationMaterial.uniforms.uColor.value.copy(constColors.base);
+    this.constellationMaterial.uniforms.uHighlightColor.value.copy(constColors.highlight);
+    const meteorColors = this.getMeteorColors(themeId);
+    for (const m of this.meteors) {
+      m.material.uniforms.uHeadColor.value.copy(meteorColors.head);
+      m.material.uniforms.uTailColor.value.copy(meteorColors.tail);
+    }
 
     // Update physical sculpted pine canopy & dark interior core colors
     this.innerCoreMaterial.color.copy(this.computeInnerCoreColor(themeId));
@@ -2036,7 +2407,7 @@ export class TreeScene {
 
     const nebAttr = this.nebulaGeometry.getAttribute('aColor') as THREE.BufferAttribute;
     for (let i = 0; i < nebAttr.count; i++) {
-      this.computeNebulaWispColor(this.nebulaRadNorm[i], themeId, cTmp);
+      this.computeNebulaWispColor(this.nebulaRadNorm[i], themeId, this.nebulaIsHII[i] > 0, cTmp);
       nebAttr.setXYZ(i, cTmp.r, cTmp.g, cTmp.b);
     }
     nebAttr.needsUpdate = true;
@@ -2072,14 +2443,20 @@ export class TreeScene {
       const width = this.container.clientWidth;
       const height = this.container.clientHeight;
       const aspect = width / Math.max(1, height);
+      this.updateResponsiveLeoScale(aspect);
       const baseZ = aspect < 0.72 ? 22.6 : aspect < 1.0 ? 17.4 : 15.2;
 
       if (mode === 'galaxy') {
-        this.cameraGoalPos.set(0, aspect < 0.72 ? 4.4 : 3.8, baseZ + 1.2);
+        const galaxyZ = aspect < 0.72 ? 25.5 : aspect < 1.0 ? 20.2 : baseZ + 1.2;
+        const galaxyY = aspect < 0.72 ? 4.4 : 3.8;
+        this.cameraGoalPos.set(0, galaxyY, galaxyZ);
         this.cameraGoalTarget.copy(GALAXY_CENTER);
+        this.userTookGalaxyCamera = false;
+        this.galaxySwayTime = 0;
       } else {
         this.cameraGoalPos.set(0, aspect < 0.72 ? 1.05 : 1.08, baseZ);
         this.cameraGoalTarget.set(0, aspect < 0.72 ? 0.05 : -0.28, 0);
+        this.userTookGalaxyCamera = false;
       }
       this.cameraAnimating = true;
     }
@@ -2120,7 +2497,8 @@ export class TreeScene {
   public unfocusPhoto(): void {
     if (!this.focusedPhotoId) return;
     this.focusedPhotoId = null;
-    this.controls.autoRotate = !this.reducedMotion;
+    this.userTookGalaxyCamera = false;
+    this.controls.autoRotate = !this.reducedMotion && this.targetMorph < 0.5;
     this.cameraGoalPos.copy(this.savedOverviewPos);
     this.cameraGoalTarget.copy(this.savedOverviewTarget);
     this.cameraAnimating = true;
@@ -2143,6 +2521,9 @@ export class TreeScene {
 
   private handleControlStart = (): void => {
     this.cameraAnimating = false;
+    if (this.targetMorph > 0.5) {
+      this.userTookGalaxyCamera = true;
+    }
   };
 
   private handleResize = (): void => {
@@ -2157,12 +2538,15 @@ export class TreeScene {
     this.renderer.setSize(width, height);
     this.composer.setSize(width, height);
 
+    this.deepStarMaterial.uniforms.uPixelRatio.value = dpr;
     this.foliageMaterial.uniforms.uPixelRatio.value = dpr;
     this.nebulaMaterial.uniforms.uPixelRatio.value = dpr;
     this.dustLaneMaterial.uniforms.uPixelRatio.value = dpr;
     this.sparkleMaterial.uniforms.uPixelRatio.value = dpr;
     this.ribbonMaterial.uniforms.uPixelRatio.value = dpr;
     this.snowMaterial.uniforms.uPixelRatio.value = dpr;
+    this.snowGroundRig.setPixelRatio(dpr);
+    this.updateResponsiveLeoScale(width / height);
   };
 
   private handleVisibilityChange = (): void => {
@@ -2240,14 +2624,41 @@ export class TreeScene {
     this.skyMaterial.uniforms.uTime.value = this.elapsedSec;
     this.skyMaterial.uniforms.uMorph.value = smoothMorph;
 
+    this.deepStarMaterial.uniforms.uTime.value = this.elapsedSec;
+    this.deepStarMaterial.uniforms.uMorph.value = smoothMorph;
+
+    // Music-driven & serene ambient cosmic radial density wave sweeping outward across the Milky Way
+    if (smoothMorph > 0.5) {
+      const beatTrigger = audio.beatPulse > 0.44 && this.elapsedSec - this.lastGalaxyWaveTime > 1.25;
+      const ambientTrigger = this.elapsedSec - this.lastGalaxyWaveTime > 5.8;
+      if (
+        (beatTrigger || ambientTrigger) &&
+        (this.galaxyWaveProgress < 0 || this.galaxyWaveProgress > 0.72)
+      ) {
+        this.galaxyWaveProgress = 0;
+        this.lastGalaxyWaveTime = this.elapsedSec;
+      }
+      if (this.galaxyWaveProgress >= 0) {
+        this.galaxyWaveProgress += dt * 0.64;
+        if (this.galaxyWaveProgress > 1.38) {
+          this.galaxyWaveProgress = -1;
+        }
+      }
+    } else {
+      this.galaxyWaveProgress = -1;
+    }
+
     this.foliageMaterial.uniforms.uTime.value = this.elapsedSec;
     this.foliageMaterial.uniforms.uMorph.value = this.currentMorph;
     this.foliageMaterial.uniforms.uEnergy.value = audio.energy;
     this.foliageMaterial.uniforms.uBeat.value = audio.beatPulse;
     this.foliageMaterial.uniforms.uReveal.value = this.revealCurrent;
+    this.foliageMaterial.uniforms.uWaveProgress.value = this.galaxyWaveProgress;
 
     this.nebulaMaterial.uniforms.uTime.value = this.elapsedSec;
     this.nebulaMaterial.uniforms.uMorph.value = smoothMorph;
+    this.nebulaMaterial.uniforms.uMid.value = audio.mid;
+    this.nebulaMaterial.uniforms.uWaveProgress.value = this.galaxyWaveProgress;
     this.dustLaneMaterial.uniforms.uTime.value = this.elapsedSec;
     this.dustLaneMaterial.uniforms.uMorph.value = smoothMorph;
 
@@ -2274,41 +2685,85 @@ export class TreeScene {
     this.snowMaterial.uniforms.uMorph.value = smoothMorph;
     this.snowMaterial.uniforms.uTreble.value = audio.treble;
 
-    // Quiet shooting stars gliding silently across deep space in Galaxy mode
+    // Tapered ionized-tail shooting stars arcing across the visible upper sky in Galaxy mode
     const rand = seededRandom(Math.floor(this.elapsedSec * 1000) + 29);
+    const beatMeteorBoost =
+      smoothMorph > 0.65 &&
+      audio.beatPulse > 0.72 &&
+      this.elapsedSec - this.lastMeteorBeatBoost > 2.8;
+    let boostedOne = false;
+
     for (const m of this.meteors) {
       if (smoothMorph < 0.3) {
-        m.material.opacity = 0;
+        m.mesh.visible = false;
+        m.material.uniforms.uOpacity.value = 0;
         continue;
       }
       if (m.cooldown > 0) {
+        if (beatMeteorBoost && !boostedOne && m.cooldown > 0.35) {
+          m.cooldown = 0.12;
+          boostedOne = true;
+          this.lastMeteorBeatBoost = this.elapsedSec;
+        }
         m.cooldown -= dt;
-        m.material.opacity = 0;
+        m.mesh.visible = false;
+        m.material.uniforms.uOpacity.value = 0;
         continue;
       }
       m.progress += dt * m.speed;
-      const maxTravel = 16;
-      const frac = m.progress / maxTravel;
+      const frac = m.progress / m.maxTravel;
       if (frac >= 1) {
         this.resetMeteor(m, rand);
-        m.cooldown = 3.5 + rand() * 5.0;
-        m.material.opacity = 0;
+        m.cooldown = 0.85 + rand() * 2.4;
+        m.mesh.visible = false;
+        m.material.uniforms.uOpacity.value = 0;
         continue;
       }
-      const headX = m.start.x + m.dir.x * m.progress;
-      const headY = m.start.y + m.dir.y * m.progress;
-      const headZ = m.start.z + m.dir.z * m.progress;
+
+      this.meteorHeadVec.copy(m.start).addScaledVector(m.dir, m.progress);
       const tailLen = m.length * Math.sin(frac * Math.PI);
-      const posAttr = m.line.geometry.getAttribute('position') as THREE.BufferAttribute;
-      posAttr.setXYZ(0, headX, headY, headZ);
+      this.meteorTailVec.copy(this.meteorHeadVec).addScaledVector(m.dir, -tailLen);
+
+      // Compute camera-facing ribbon side vector so the tapered comet trail stays razor-crisp at any angle
+      this.meteorViewVec.copy(this.camera.position).sub(this.meteorHeadVec).normalize();
+      this.meteorSideVec.crossVectors(m.dir, this.meteorViewVec);
+      if (this.meteorSideVec.lengthSq() < 1e-4) {
+        this.meteorSideVec.set(0, 1, 0);
+      } else {
+        this.meteorSideVec.normalize();
+      }
+      const halfW = m.width * (0.75 + 0.35 * Math.sin(frac * Math.PI));
+      this.meteorSideVec.multiplyScalar(halfW);
+
+      const posAttr = m.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      posAttr.setXYZ(
+        0,
+        this.meteorTailVec.x - this.meteorSideVec.x,
+        this.meteorTailVec.y - this.meteorSideVec.y,
+        this.meteorTailVec.z - this.meteorSideVec.z
+      );
       posAttr.setXYZ(
         1,
-        headX - m.dir.x * tailLen,
-        headY - m.dir.y * tailLen,
-        headZ - m.dir.z * tailLen
+        this.meteorTailVec.x + this.meteorSideVec.x,
+        this.meteorTailVec.y + this.meteorSideVec.y,
+        this.meteorTailVec.z + this.meteorSideVec.z
+      );
+      posAttr.setXYZ(
+        2,
+        this.meteorHeadVec.x - this.meteorSideVec.x,
+        this.meteorHeadVec.y - this.meteorSideVec.y,
+        this.meteorHeadVec.z - this.meteorSideVec.z
+      );
+      posAttr.setXYZ(
+        3,
+        this.meteorHeadVec.x + this.meteorSideVec.x,
+        this.meteorHeadVec.y + this.meteorSideVec.y,
+        this.meteorHeadVec.z + this.meteorSideVec.z
       );
       posAttr.needsUpdate = true;
-      m.material.opacity = Math.sin(frac * Math.PI) * 0.52 * smoothMorph;
+
+      m.mesh.visible = true;
+      m.material.uniforms.uOpacity.value = Math.sin(frac * Math.PI) * 0.88 * smoothMorph;
     }
 
     // Sculpted physical fir canopy & pearl garland smoothly recede when transforming into the Milky Way
@@ -2338,7 +2793,7 @@ export class TreeScene {
     }
 
     this.starburstRig.updateMorph(smoothMorph, this.elapsedSec, audio.mid, audio.beatPulse);
-    this.snowGroundRig.updateMorph(smoothMorph, audio.energy);
+    this.snowGroundRig.updateMorph(smoothMorph, this.elapsedSec, audio.energy, audio.beatPulse);
     this.giftClusterRig.updateMorph(smoothMorph, this.elapsedSec);
     this.curatedAssetsRig.updateMorph(smoothMorph, this.elapsedSec);
 
@@ -2394,46 +2849,52 @@ export class TreeScene {
       this.baubleCapMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Faceted diamond crystals shrink into ultra-fine distant starlight shards in Galaxy mode
-    const crystalScaleMorph = THREE.MathUtils.lerp(1.0, 0.28, smoothMorph);
-    for (let i = 0; i < this.crystals.length; i++) {
-      const c = this.crystals[i];
-      this.tempPos.lerpVectors(c.treePos, c.galaxyPos, smoothMorph);
-      this.tempPos.y += Math.cos(this.elapsedSec * 1.3 + c.phase) * 0.035;
-      this.dummy.position.copy(this.tempPos);
-      this.dummy.scale.setScalar(c.scale * crystalScaleMorph * (1 + audio.treble * 0.1));
-      this.dummy.rotation.set(
-        Math.sin(this.elapsedSec * 0.5 + c.phase) * 0.25,
-        this.elapsedSec * 0.9 + c.phase,
-        0
-      );
-      this.dummy.updateMatrix();
-      this.crystalMesh.setMatrixAt(i, this.dummy.matrix);
+    // Faceted diamond crystals dissolve smoothly when entering deep space (zero visual clutter in Galaxy mode)
+    const crystalVisibility = Math.max(0, 1 - smoothMorph * 1.42);
+    this.crystalMesh.visible = crystalVisibility > 0.01;
+    if (this.crystalMesh.visible) {
+      for (let i = 0; i < this.crystals.length; i++) {
+        const c = this.crystals[i];
+        this.tempPos.lerpVectors(c.treePos, c.galaxyPos, smoothMorph * 0.55);
+        this.tempPos.y += Math.cos(this.elapsedSec * 1.3 + c.phase) * 0.035;
+        this.dummy.position.copy(this.tempPos);
+        this.dummy.scale.setScalar(c.scale * crystalVisibility * (1 + audio.treble * 0.1));
+        this.dummy.rotation.set(
+          Math.sin(this.elapsedSec * 0.5 + c.phase) * 0.25,
+          this.elapsedSec * 0.9 + c.phase,
+          0
+        );
+        this.dummy.updateMatrix();
+        this.crystalMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.crystalMesh.instanceMatrix.needsUpdate = true;
     }
-    this.crystalMesh.instanceMatrix.needsUpdate = true;
 
-    // Warm candlelit micro fairy bulbs (recede into ultra-fine pinpoint stars in Galaxy mode!)
-    const lightColors = this.theme.lightColors;
-    const bulbGalaxyScale = THREE.MathUtils.lerp(1.0, 0.48, smoothMorph);
-    for (let i = 0; i < this.bulbs.length; i++) {
-      const bulb = this.bulbs[i];
-      this.tempPos.lerpVectors(bulb.treePos, bulb.galaxyPos, smoothMorph);
-      this.dummy.position.copy(this.tempPos);
+    // Warm candlelit micro fairy bulbs recede cleanly during Galaxy transition (saves 3,100 CPU matrix updates & keeps spiral arms crisp)
+    const bulbVisibility = Math.max(0, 1 - smoothMorph * 1.38);
+    this.bulbMesh.visible = bulbVisibility > 0.01;
+    if (this.bulbMesh.visible) {
+      const lightColors = this.theme.lightColors;
+      for (let i = 0; i < this.bulbs.length; i++) {
+        const bulb = this.bulbs[i];
+        this.tempPos.lerpVectors(bulb.treePos, bulb.galaxyPos, smoothMorph * 0.5);
+        this.dummy.position.copy(this.tempPos);
 
-      const twinkle = 0.42 + 0.58 * Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSec * bulb.speed + bulb.phase), 2.2);
-      const revealFactor = bulb.normY <= this.revealCurrent ? 1.0 : 0.28;
-      const scale = (0.76 + 0.36 * twinkle + audio.mid * 0.24) * (0.72 + 0.28 * revealFactor) * bulbGalaxyScale;
-      this.dummy.scale.setScalar(scale);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.updateMatrix();
-      this.bulbMesh.setMatrixAt(i, this.dummy.matrix);
+        const twinkle = 0.42 + 0.58 * Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSec * bulb.speed + bulb.phase), 2.2);
+        const revealFactor = bulb.normY <= this.revealCurrent ? 1.0 : 0.28;
+        const scale = (0.76 + 0.36 * twinkle + audio.mid * 0.24) * (0.72 + 0.28 * revealFactor) * bulbVisibility;
+        this.dummy.scale.setScalar(scale);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.bulbMesh.setMatrixAt(i, this.dummy.matrix);
 
-      const hdrBoost = (0.95 + twinkle * 0.72 + audio.mid * 0.48 + audio.beatPulse * 0.32) * revealFactor;
-      this.tempColor.set(lightColors[bulb.colorIndex]).multiplyScalar(hdrBoost);
-      this.bulbMesh.setColorAt(i, this.tempColor);
+        const hdrBoost = (0.95 + twinkle * 0.72 + audio.mid * 0.48 + audio.beatPulse * 0.32) * revealFactor * bulbVisibility;
+        this.tempColor.set(lightColors[bulb.colorIndex]).multiplyScalar(hdrBoost);
+        this.bulbMesh.setColorAt(i, this.tempColor);
+      }
+      this.bulbMesh.instanceMatrix.needsUpdate = true;
+      if (this.bulbMesh.instanceColor) this.bulbMesh.instanceColor.needsUpdate = true;
     }
-    this.bulbMesh.instanceMatrix.needsUpdate = true;
-    if (this.bulbMesh.instanceColor) this.bulbMesh.instanceColor.needsUpdate = true;
 
     this.ringLightsRig.update(this.elapsedSec, smoothMorph, this.revealCurrent, audio);
 
@@ -2444,31 +2905,37 @@ export class TreeScene {
     this.crownStarRig.finialGroup.scale.setScalar(trunkScale);
     this.crownStarRig.finialGroup.visible = trunkScale > 0.02;
 
-    // Layered warm galactic core bulge (inner ivory-gold core + outer elliptical warm dust disc!)
+    // Tree core glow fades back in Galaxy mode so the 3D silk core stays crisp and never washes out
     this.coreGlowSprite.position.set(0, THREE.MathUtils.lerp(0.15, GALAXY_CENTER.y, smoothMorph), 0);
-    const coreW = THREE.MathUtils.lerp(4.2, 6.2, smoothMorph) * (1 + audio.energy * 0.12);
-    const coreH = THREE.MathUtils.lerp(6.2, 4.2, smoothMorph) * (1 + audio.energy * 0.12);
+    const coreW = THREE.MathUtils.lerp(4.2, 3.2, smoothMorph) * (1 + audio.energy * 0.08);
+    const coreH = THREE.MathUtils.lerp(6.2, 2.4, smoothMorph) * (1 + audio.energy * 0.08);
     this.coreGlowSprite.scale.set(coreW, coreH, 1);
-    this.coreGlowMaterial.opacity = THREE.MathUtils.lerp(0.1, 0.34, smoothMorph) + audio.beatPulse * 0.04;
+    this.coreGlowMaterial.opacity = THREE.MathUtils.lerp(0.1, 0.025, smoothMorph) + audio.beatPulse * 0.015;
 
-    this.galacticBulgeSprite.visible = smoothMorph > 0.03;
-    if (this.galacticBulgeSprite.visible) {
-      const bulgePulse = 1 + audio.energy * 0.1 + audio.beatPulse * 0.06;
-      this.galacticBulgeSprite.scale.set(12.2 * bulgePulse, 4.8 * bulgePulse, 1);
-      this.galacticBulgeMaterial.opacity = smoothMorph * (0.28 + audio.energy * 0.06);
+    this.galacticCoreGroup.visible = smoothMorph > 0.03;
+    if (this.galacticCoreGroup.visible) {
+      for (const mat of this.galacticCoreMaterials) {
+        mat.uniforms.uTime.value = this.elapsedSec;
+        mat.uniforms.uMorph.value = smoothMorph;
+        mat.uniforms.uBass.value = audio.bass;
+        mat.uniforms.uBeat.value = audio.beatPulse;
+        mat.uniforms.uWaveProgress.value = this.galaxyWaveProgress;
+      }
     }
 
-    // Crown Star glides smoothly from tree apex down into the serene Galactic Core
-    const apexY = TREE_BASE_Y + TREE_HEIGHT + 0.52;
-    const starY = THREE.MathUtils.lerp(apexY, GALAXY_CENTER.y, smoothMorph) + Math.sin(this.elapsedSec * 1.5) * 0.025;
+    // Petite Tree Star transitions seamlessly into the Leo (♌) Celestial Emblem at the Galactic Core
+    const apexY = TREE_BASE_Y + TREE_HEIGHT + 0.38;
+    const starY = THREE.MathUtils.lerp(apexY, GALAXY_CENTER.y, smoothMorph) + Math.sin(this.elapsedSec * 1.5) * 0.022;
     this.starGroup.position.set(0, starY, 0);
-    const starScale = THREE.MathUtils.lerp(0.98, 0.74, smoothMorph) * (1 + audio.bass * 0.12 + audio.beatPulse * 0.12);
+    const starScale = THREE.MathUtils.lerp(0.96, 1.04, smoothMorph) * (1 + audio.bass * 0.06 + audio.beatPulse * 0.07);
     this.starGroup.scale.setScalar(starScale);
-    this.starGroup.rotation.y = this.elapsedSec * 0.42;
+    // Do not spin the whole starGroup in Galaxy mode so Leo ♌ always stays legible front-facing
+    this.starGroup.rotation.y = 0;
+    this.crownStarRig.updateAnimation(this.elapsedSec, smoothMorph, audio.energy, audio.beatPulse);
 
     this.starFlareMesh.position.copy(this.starGroup.position);
     this.starFlareMesh.quaternion.copy(this.camera.quaternion);
-    const flareScale = THREE.MathUtils.lerp(0.92, 1.0, smoothMorph) * (1 + audio.energy * 0.16 + audio.beatPulse * 0.14);
+    const flareScale = THREE.MathUtils.lerp(0.68, 0.88, smoothMorph) * (1 + audio.energy * 0.1 + audio.beatPulse * 0.09);
     this.starFlareMesh.scale.setScalar(flareScale);
     this.starFlareMaterial.uniforms.uTime.value = this.elapsedSec;
     this.starFlareMaterial.uniforms.uEnergy.value = audio.energy;
@@ -2490,6 +2957,8 @@ export class TreeScene {
       if (node.hoverAmount > 0.01) {
         this.gestureTmpDir.copy(this.camera.position).sub(this.tempVec).normalize();
         this.tempVec.addScaledVector(this.gestureTmpDir, node.hoverAmount * 0.42);
+        // Shift slightly downward when enlarged in Galaxy mode so the top edge never eclipses its Leo star
+        this.tempVec.y -= node.hoverAmount * 0.18 * smoothMorph;
       }
       node.group.position.copy(this.tempVec);
 
@@ -2503,7 +2972,7 @@ export class TreeScene {
       const swayZ = Math.sin(this.elapsedSec * 1.3 + node.phase) * 0.03 * (1 - node.hoverAmount * 0.7);
       node.group.rotateZ(swayZ);
 
-      const baseScale = 0.86 + smoothMorph * 0.14;
+      const baseScale = THREE.MathUtils.lerp(0.86, 1.0 * this.galaxyCardScale, smoothMorph);
       node.group.scale.setScalar(baseScale * (1 + node.hoverAmount * 0.34));
 
       // Clear golden aura when selected/hovered in either Tree or Galaxy mode
@@ -2515,20 +2984,65 @@ export class TreeScene {
       node.haloMaterial.opacity = Math.max(smoothMorph * 0.16, node.hoverAmount * 0.68);
     }
 
-    // Animate Leo (狮子座) 9 gleaming principal stars & 10 canonical constellation lines
+    // Animate Leo (狮子座) 9 astrolabe-ringed principal stars & 10 3D flowing constellation light ribbons
     const showLeo = smoothMorph > 0.06;
     this.constellationLine.visible = showLeo;
     this.leoStarGroup.visible = showLeo;
     if (showLeo) {
-      this.constellationMaterial.opacity =
-        smoothMorph * (0.42 + 0.08 * Math.sin(this.elapsedSec * 1.4) + audio.mid * 0.12);
+      const activePhotoId = this.hoveredPhotoId ?? this.focusedPhotoId;
+      const activeLeoStar = activePhotoId
+        ? (this.polaroidNodes.get(activePhotoId)?.leoStarIndex ?? -1)
+        : -1;
 
-      for (const ls of this.leoStarNodes) {
-        const twinkle = 0.8 + 0.28 * Math.sin(this.elapsedSec * 2.2 + ls.phase);
-        const s = ls.baseScale * (0.88 + 0.22 * twinkle + audio.beatPulse * 0.18) * smoothMorph;
-        ls.sprite.scale.setScalar(s);
-        ls.material.opacity = Math.min(1, smoothMorph * (0.82 + 0.22 * twinkle));
+      this.constellationMaterial.uniforms.uTime.value = this.elapsedSec;
+      this.constellationMaterial.uniforms.uMorph.value = smoothMorph;
+      this.constellationMaterial.uniforms.uMid.value = audio.mid;
+
+      const hlEase = Math.min(1, dt * 8.5);
+      for (let idx = 0; idx < LEO_EDGES.length; idx++) {
+        const [a, b] = LEO_EDGES[idx];
+        const targetHl = activeLeoStar >= 0 && (a === activeLeoStar || b === activeLeoStar) ? 1 : 0;
+        this.leoEdgeHighlights[idx] += (targetHl - this.leoEdgeHighlights[idx]) * hlEase;
       }
+      this.updateLeoConstellationRibbons();
+
+      for (let i = 0; i < this.leoStarNodes.length; i++) {
+        const ls = this.leoStarNodes[i];
+        const starBoost = i === activeLeoStar ? 0.44 : 0;
+        const twinkle = 0.8 + 0.28 * Math.sin(this.elapsedSec * 2.2 + ls.phase);
+        const s =
+          ls.baseScale *
+          (0.88 + 0.22 * twinkle + audio.beatPulse * 0.18 + starBoost) *
+          smoothMorph;
+        ls.sprite.scale.setScalar(s);
+        ls.material.opacity = Math.min(1, smoothMorph * (0.85 + 0.22 * twinkle + starBoost * 0.5));
+      }
+    }
+
+    // Gentle front-facing golden-angle sway in Galaxy mode so Leo never flips backward or collapses edge-on
+    const inGalaxyView = smoothMorph >= 0.55;
+    if (inGalaxyView) {
+      this.controls.autoRotate = false;
+      if (
+        !this.reducedMotion &&
+        !this.focusedPhotoId &&
+        !this.cameraAnimating &&
+        !this.gestureWasActive &&
+        !this.userTookGalaxyCamera
+      ) {
+        this.galaxySwayTime += dt * 0.26;
+        this.tempVec.copy(this.camera.position).sub(this.controls.target);
+        this.gestureSpherical.setFromVector3(this.tempVec);
+        const targetAzimuth = Math.sin(this.galaxySwayTime) * 0.36;
+        const basePolar = Math.PI * 0.5 - 0.21;
+        const targetPolar = basePolar + Math.sin(this.galaxySwayTime * 0.63) * 0.035;
+        this.gestureSpherical.theta += (targetAzimuth - this.gestureSpherical.theta) * Math.min(1, dt * 1.4);
+        this.gestureSpherical.phi += (targetPolar - this.gestureSpherical.phi) * Math.min(1, dt * 1.2);
+        this.tempVec.setFromSpherical(this.gestureSpherical);
+        this.camera.position.copy(this.controls.target).add(this.tempVec);
+      }
+    } else if (!this.focusedPhotoId && !this.gestureWasActive) {
+      this.controls.autoRotate = !this.reducedMotion;
     }
 
     if (this.cameraAnimating) {
@@ -2596,6 +3110,9 @@ export class TreeScene {
     this.gestureVelTheta += (targetRate - this.gestureVelTheta) * Math.min(1, dt * 10);
 
     if (Math.abs(this.gestureVelTheta) > 0.002) {
+      if (inGalaxy) {
+        this.userTookGalaxyCamera = true;
+      }
       const deltaTheta = this.gestureVelTheta * dt;
       this.tempVec.copy(this.camera.position).sub(this.controls.target);
       this.gestureSpherical.setFromVector3(this.tempVec);
@@ -2615,7 +3132,7 @@ export class TreeScene {
     if (active) {
       this.controls.autoRotate = false;
     } else if (this.gestureWasActive) {
-      this.controls.autoRotate = !this.reducedMotion && !this.focusedPhotoId;
+      this.controls.autoRotate = !this.reducedMotion && !this.focusedPhotoId && !inGalaxy;
     }
 
     this.gestureWasActive = active;

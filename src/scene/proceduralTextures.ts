@@ -266,14 +266,14 @@ export function createSnowGroundTextures(): {
   const rand = mulberry32(12252026);
   const cx = size / 2;
 
-  // Radial snow plaza grading: luminous winter snow around tree & gifts, softly fading into midnight
+  // Radial snow plaza grading: luminous powdery winter snow extending generously around tree & gifts before fading into midnight
   const bgGrad = ctx.createRadialGradient(cx, cx, 8, cx, cx, cx);
-  bgGrad.addColorStop(0.0, '#eff4fa');
-  bgGrad.addColorStop(0.26, '#d6e1ee');
-  bgGrad.addColorStop(0.48, '#8fa6c0');
-  bgGrad.addColorStop(0.72, '#34475e');
-  bgGrad.addColorStop(0.9, '#101824');
-  bgGrad.addColorStop(1.0, '#04070c');
+  bgGrad.addColorStop(0.0, '#f4f8fd');
+  bgGrad.addColorStop(0.36, '#e2ebf6');
+  bgGrad.addColorStop(0.58, '#b9cce2');
+  bgGrad.addColorStop(0.76, '#6e88a6');
+  bgGrad.addColorStop(0.9, '#24354a');
+  bgGrad.addColorStop(1.0, '#070c14');
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, size, size);
 

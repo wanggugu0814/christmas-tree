@@ -489,9 +489,10 @@ export function StudioDrawer({
                   <textarea
                     rows={2}
                     maxLength={96}
+                    placeholder="可选：留空则仅展示主标题"
                     value={greeting.note}
                     onChange={(e) => onGreetingChange({ ...greeting, note: e.target.value })}
-                    className="rounded-lg px-3 py-2 bg-white/[0.06] border border-white/15 text-[#f6f1e6] resize-none focus:outline-none focus:border-[#f1cc83]"
+                    className="rounded-lg px-3 py-2 bg-white/[0.06] border border-white/15 text-[#f6f1e6] placeholder:text-[#f6f1e6]/35 resize-none focus:outline-none focus:border-[#f1cc83]"
                     style={{ fontSize: 'var(--text-body)' }}
                   />
                 </label>

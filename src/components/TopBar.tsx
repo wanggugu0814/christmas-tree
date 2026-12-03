@@ -50,20 +50,21 @@ export function TopBar({
     >
       <div className="min-w-0 pointer-events-auto">
         <h2
-          className="font-display font-semibold tracking-[-0.02em] text-[#f8f3e8] truncate"
+          className="font-christmas-title font-normal tracking-[0.02em] leading-[1.18] pr-2 truncate"
           style={{
-            fontSize: 'clamp(1.25rem, 2.2vw, 1.65rem)',
-            textShadow: '0 2px 18px rgba(0, 0, 0, 0.55)',
+            fontSize: 'clamp(1.75rem, 3.1vw, 2.55rem)',
           }}
         >
-          {greeting.title}
+          {greeting.title.trim() || 'Merry Christmas'}
         </h2>
-        <p
-          className="hidden md:block text-[#f6f1e6]/68 truncate max-w-md mt-0.5"
-          style={{ fontSize: 'var(--text-sm)' }}
-        >
-          {greeting.note}
-        </p>
+        {greeting.note.trim() && (
+          <p
+            className="hidden md:block text-[#f6f1e6]/68 truncate max-w-md mt-0.5"
+            style={{ fontSize: 'var(--text-sm)' }}
+          >
+            {greeting.note}
+          </p>
+        )}
       </div>
 
       <div className="flex items-center gap-2.5 shrink-0 pointer-events-auto">
