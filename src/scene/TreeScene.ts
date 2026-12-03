@@ -10,6 +10,7 @@ import {
   ToneMappingMode,
 } from 'postprocessing';
 import type { AudioEngine } from '../audio/AudioEngine';
+import type { GestureSample } from '../gesture/GestureEngine';
 import { THEMES } from '../data/themes';
 import type { PhotoViewItem, ThemeId, ThemePalette, TreeMode } from '../types';
 import {
@@ -36,6 +37,7 @@ import {
   buildCuratedLuxuryAssets,
   type CuratedAssetsRig,
 } from './christmasElements';
+import { buildTreeRingLightsRig, type RingLightsRig } from './ringLights';
 import {
   FOLIAGE_FRAGMENT_SHADER,
   FOLIAGE_VERTEX_SHADER,
@@ -100,6 +102,7 @@ interface PolaroidNode {
 
 export interface TreeSceneCallbacks {
   onPhotoSelect: (photoId: string) => void;
+  onPhotoHoverChange?: (photoId: string | null) => void;
 }
 
 const TREE_BASE_Y = -3.55;
@@ -240,6 +243,7 @@ export class TreeScene {
   private curatedAssetsRig!: CuratedAssetsRig;
   private starburstRig!: StarburstRig;
   private crownStarRig!: LuxuryCrownStarRig;
+  private ringLightsRig!: RingLightsRig;
   private baseWarmLight!: THREE.PointLight;
 
   private dummy = new THREE.Object3D();
@@ -295,6 +299,12 @@ export class TreeScene {
   private disposed = false;
   private reducedMotion = false;
   private photoSyncToken = 0;
+  private gestureSampler: (() => GestureSample) | null = null;
+  private gestureWasActive = false;
+  private gestureSpherical = new THREE.Spherical();
+  private gestureVelTheta = 0;
+  private gestureTmpDir = new THREE.Vector3();
+  private lastNotifiedHoverId: string | null = null;
 
   constructor(
     container: HTMLElement,
@@ -395,6 +405,8 @@ export class TreeScene {
     this.buildClassicChristmasElements();
     this.buildStarbursts();
     this.buildFairyLights();
+    this.ringLightsRig = buildTreeRingLightsRig(TREE_BASE_Y, TREE_HEIGHT, treeRadiusAt, this.theme);
+    this.scene.add(this.ringLightsRig.group);
     this.buildCrownStar();
     this.buildSnowfall();
     this.scene.add(this.polaroidRoot);
@@ -1981,6 +1993,7 @@ export class TreeScene {
     this.curatedAssetsRig.updateTheme(next);
     this.starburstRig.updateTheme(next);
     this.crownStarRig.updateTheme(next);
+    this.ringLightsRig.updateTheme(next);
     this.starFlareMaterial.uniforms.uColor.value.set(next.starColor);
     this.galacticBulgeMaterial.color.set(
       themeId === 'aurora-frost' ? '#70a8d8' : themeId === 'velvet-hearth' ? '#d4825a' : '#c88e52'
@@ -2422,6 +2435,8 @@ export class TreeScene {
     this.bulbMesh.instanceMatrix.needsUpdate = true;
     if (this.bulbMesh.instanceColor) this.bulbMesh.instanceColor.needsUpdate = true;
 
+    this.ringLightsRig.update(this.elapsedSec, smoothMorph, this.revealCurrent, audio);
+
     // Trunk base & finial collar smoothly yield to deep ink-black cosmos in Galaxy mode
     const trunkScale = Math.max(0.001, 1 - smoothMorph * 1.45);
     this.trunkGroup.scale.setScalar(trunkScale);
@@ -2463,6 +2478,8 @@ export class TreeScene {
     this.treeCoreLight.intensity = 3.2 + audio.mid * 1.15 + audio.beatPulse * 0.65;
     this.baseWarmLight.intensity = (4.2 + audio.energy * 0.85) * (1 - smoothMorph * 0.9);
 
+    this.applyGestureInput(dt, smoothMorph);
+
     // Animate 3D Polaroid Ornaments hanging gently from Leo's principal stars in Galaxy mode
     for (const node of this.polaroidNodes.values()) {
       const targetHover = this.hoveredPhotoId === node.id || this.focusedPhotoId === node.id ? 1 : 0;
@@ -2470,6 +2487,10 @@ export class TreeScene {
 
       this.tempVec.lerpVectors(node.treePos, node.galaxyPos, smoothMorph);
       this.tempVec.y += Math.sin(this.elapsedSec * 1.05 + node.phase) * 0.045;
+      if (node.hoverAmount > 0.01) {
+        this.gestureTmpDir.copy(this.camera.position).sub(this.tempVec).normalize();
+        this.tempVec.addScaledVector(this.gestureTmpDir, node.hoverAmount * 0.42);
+      }
       node.group.position.copy(this.tempVec);
 
       this.tempQuatA.setFromEuler(node.treeRot);
@@ -2483,10 +2504,15 @@ export class TreeScene {
       node.group.rotateZ(swayZ);
 
       const baseScale = 0.86 + smoothMorph * 0.14;
-      node.group.scale.setScalar(baseScale * (1 + node.hoverAmount * 0.15));
+      node.group.scale.setScalar(baseScale * (1 + node.hoverAmount * 0.34));
 
-      // Restrained starlight rim behind each Polaroid in Galaxy mode
-      node.haloMaterial.opacity = smoothMorph * (0.16 + node.hoverAmount * 0.14);
+      // Clear golden aura when selected/hovered in either Tree or Galaxy mode
+      if (node.hoverAmount > 0.04) {
+        node.haloMaterial.color.set('#ffe29e');
+      } else {
+        node.haloMaterial.color.set('#dfe8f8');
+      }
+      node.haloMaterial.opacity = Math.max(smoothMorph * 0.16, node.hoverAmount * 0.68);
     }
 
     // Animate Leo (狮子座) 9 gleaming principal stars & 10 canonical constellation lines
@@ -2520,6 +2546,119 @@ export class TreeScene {
     this.controls.update();
     this.composer.render();
   };
+
+  public setGestureSampler(sampler: (() => GestureSample) | null): void {
+    this.gestureSampler = sampler;
+    if (!sampler && this.gestureWasActive) {
+      this.gestureWasActive = false;
+      this.setHoveredPhotoId(null);
+      this.controls.autoRotate = !this.reducedMotion && !this.focusedPhotoId;
+    }
+  }
+
+  public getHoveredPhotoId(): string | null {
+    return this.hoveredPhotoId;
+  }
+
+  public selectHoveredPhoto(): string | null {
+    if (!this.hoveredPhotoId) return null;
+    const hitId = this.hoveredPhotoId;
+    this.focusPhoto(hitId);
+    return hitId;
+  }
+
+  private setHoveredPhotoId(nextId: string | null): void {
+    this.hoveredPhotoId = nextId;
+    if (nextId !== this.lastNotifiedHoverId) {
+      this.lastNotifiedHoverId = nextId;
+      this.callbacks.onPhotoHoverChange?.(nextId);
+    }
+  }
+
+  private applyGestureInput(dt: number, smoothMorph: number): void {
+    if (!this.gestureSampler) return;
+    const g = this.gestureSampler();
+    const active = g.hasHand;
+    const inGalaxy = smoothMorph >= 0.45;
+
+    if (g.freezeHover) {
+      if (!this.hoveredPhotoId) {
+        this.setHoveredPhotoId(this.pickPolaroidForGesture(g.palmX, g.palmY, inGalaxy));
+      }
+    } else if (g.hasHand) {
+      this.setHoveredPhotoId(this.pickPolaroidForGesture(g.palmX, g.palmY, inGalaxy));
+    } else if (this.gestureWasActive) {
+      this.setHoveredPhotoId(null);
+    }
+
+    const maxSpeed = inGalaxy ? 1.35 : 1.75;
+    const targetRate = g.orbitRateX * maxSpeed;
+    this.gestureVelTheta += (targetRate - this.gestureVelTheta) * Math.min(1, dt * 10);
+
+    if (Math.abs(this.gestureVelTheta) > 0.002) {
+      const deltaTheta = this.gestureVelTheta * dt;
+      this.tempVec.copy(this.camera.position).sub(this.controls.target);
+      this.gestureSpherical.setFromVector3(this.tempVec);
+      this.gestureSpherical.theta += deltaTheta;
+      this.tempVec.setFromSpherical(this.gestureSpherical);
+      this.camera.position.copy(this.controls.target).add(this.tempVec);
+
+      if (this.cameraAnimating) {
+        this.tempVec.copy(this.cameraGoalPos).sub(this.cameraGoalTarget);
+        this.gestureSpherical.setFromVector3(this.tempVec);
+        this.gestureSpherical.theta += deltaTheta;
+        this.tempVec.setFromSpherical(this.gestureSpherical);
+        this.cameraGoalPos.copy(this.cameraGoalTarget).add(this.tempVec);
+      }
+    }
+
+    if (active) {
+      this.controls.autoRotate = false;
+    } else if (this.gestureWasActive) {
+      this.controls.autoRotate = !this.reducedMotion && !this.focusedPhotoId;
+    }
+
+    this.gestureWasActive = active;
+  }
+
+  private pickPolaroidForGesture(
+    palmX: number,
+    palmY: number,
+    inGalaxy: boolean
+  ): string | null {
+    if (this.polaroidNodes.size === 0) return null;
+
+    const targetX = inGalaxy ? (palmX - 0.5) * 1.65 : 0;
+    const targetY = inGalaxy ? -(palmY - 0.5) * 1.15 : -(palmY - 0.5) * 0.65;
+    const weightX = inGalaxy ? 1.0 : 1.85;
+    const weightY = inGalaxy ? 1.0 : 0.65;
+
+    let bestId: string | null = null;
+    let bestDist = inGalaxy ? 1.1 : 0.9;
+
+    for (const node of this.polaroidNodes.values()) {
+      node.group.getWorldPosition(this.tempPos);
+      if (!inGalaxy) {
+        this.tempVec.set(0, 0, 1).applyQuaternion(node.group.quaternion);
+        this.gestureTmpDir.copy(this.camera.position).sub(this.tempPos);
+        if (this.tempVec.dot(this.gestureTmpDir) <= 0) continue;
+      }
+
+      this.tempPos.project(this.camera);
+      if (this.tempPos.z < -1 || this.tempPos.z > 1) continue;
+
+      const d = Math.hypot(
+        (this.tempPos.x - targetX) * weightX,
+        (this.tempPos.y - targetY) * weightY
+      );
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = node.id;
+      }
+    }
+
+    return bestId;
+  }
 
   public dispose(): void {
     this.disposed = true;

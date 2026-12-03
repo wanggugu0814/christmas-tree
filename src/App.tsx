@@ -3,6 +3,7 @@ import { Upload } from 'lucide-react';
 import { AudioEngine } from './audio/AudioEngine';
 import { BottomDock } from './components/BottomDock';
 import { EntranceOverlay } from './components/EntranceOverlay';
+import { GestureOverlay } from './components/GestureOverlay';
 import { PhotoLightbox } from './components/PhotoLightbox';
 import { PostcardModal } from './components/PostcardModal';
 import { StudioDrawer, type StudioTab } from './components/StudioDrawer';
@@ -10,6 +11,8 @@ import { TopBar } from './components/TopBar';
 import { generateDefaultPhotos } from './data/defaultPhotos';
 import { BUILTIN_TRACKS } from './data/songs';
 import { THEMES } from './data/themes';
+import type { GestureAction, GesturePose } from './gesture/gestureClassifier';
+import { GestureEngine, type GestureEngineStatus } from './gesture/GestureEngine';
 import { TreeScene } from './scene/TreeScene';
 import { treeStorage } from './storage/db';
 import { compressUploadedImage } from './storage/imageCompressor';
@@ -63,6 +66,8 @@ export function App() {
   const stageRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<AudioEngine | null>(null);
   const sceneRef = useRef<TreeScene | null>(null);
+  const gestureRef = useRef<GestureEngine | null>(null);
+  const gestureActionHandlerRef = useRef<(action: GestureAction) => void>(() => {});
   const thumbUrlsRef = useRef<Map<string, string>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
 
@@ -93,6 +98,11 @@ export function App() {
   const [postcardPreview, setPostcardPreview] = useState<GeneratedPostcard | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [memoryFallback, setMemoryFallback] = useState(false);
+  const [gestureStatus, setGestureStatus] = useState<GestureEngineStatus>('idle');
+  const [gesturePose, setGesturePose] = useState<GesturePose>('none');
+  const [gestureHasHand, setGestureHasHand] = useState(false);
+  const [gestureHoldProgress, setGestureHoldProgress] = useState(0);
+  const [gestureHoverPhotoId, setGestureHoverPhotoId] = useState<string | null>(null);
 
   const allTracks = useMemo(() => [...BUILTIN_TRACKS, ...customTracks], [customTracks]);
   const currentTrack = useMemo(
@@ -157,14 +167,44 @@ export function App() {
       onPhotoSelect: (photoId) => {
         setSelectedPhotoId(photoId);
       },
+      onPhotoHoverChange: (photoId) => {
+        setGestureHoverPhotoId(photoId);
+      },
     });
     sceneRef.current = scene;
+
+    const gesture = new GestureEngine({
+      onStatusChange: (nextStatus, errorMessage) => {
+        setGestureStatus(nextStatus);
+        if (nextStatus === 'active') {
+          scene.setGestureSampler(() => gesture.consumeSceneSample());
+          showToast('手势已开启：手放左右转树，握拳打开照片');
+        } else {
+          scene.setGestureSampler(null);
+          if (nextStatus === 'error' && errorMessage) {
+            showToast(errorMessage);
+          }
+        }
+      },
+      onPoseChange: (nextPose, hasHand, holdProgress) => {
+        setGesturePose(nextPose);
+        setGestureHasHand(hasHand);
+        setGestureHoldProgress(holdProgress);
+      },
+      onAction: (action) => {
+        gestureActionHandlerRef.current(action);
+      },
+      getHoveredPhotoId: () => scene.getHoveredPhotoId(),
+    });
+    gestureRef.current = gesture;
 
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
       }
+      gesture.dispose();
+      gestureRef.current = null;
       scene.dispose();
       audio.dispose();
       sceneRef.current = null;
@@ -455,7 +495,8 @@ export function App() {
     setExporting(true);
     try {
       const dataUrl = sceneRef.current.captureSnapshot();
-      const generated = await generateChristmasPostcard(dataUrl, greeting, activeTheme);
+      const orientation = mode === 'galaxy' ? 'landscape' : 'portrait';
+      const generated = await generateChristmasPostcard(dataUrl, greeting, activeTheme, orientation);
       setPostcardPreview(generated);
     } catch {
       showToast('明信片生成失败，请重试');
@@ -483,6 +524,54 @@ export function App() {
   const handleSelectInLightbox = (id: string) => {
     setSelectedPhotoId(id);
     sceneRef.current?.focusPhoto(id);
+  };
+
+  gestureActionHandlerRef.current = (action: GestureAction) => {
+    if (studioOpen || postcardPreview) return;
+
+    if (action.type === 'open-photo') {
+      const hitId = sceneRef.current?.selectHoveredPhoto();
+      if (hitId) {
+        setSelectedPhotoId(hitId);
+      }
+      return;
+    }
+
+    if (action.type === 'swipe-prev' || action.type === 'swipe-next') {
+      if (!selectedPhotoId || photos.length <= 1) return;
+      const idx = photos.findIndex((p) => p.id === selectedPhotoId);
+      if (idx < 0) return;
+      const nextIdx =
+        action.type === 'swipe-next'
+          ? (idx + 1) % photos.length
+          : (idx - 1 + photos.length) % photos.length;
+      handleSelectInLightbox(photos[nextIdx].id);
+      return;
+    }
+
+    if (action.type === 'close-lightbox') {
+      if (selectedPhotoId) {
+        handleCloseLightbox();
+      }
+    }
+  };
+
+  useEffect(() => {
+    gestureRef.current?.setLightboxOpen(selectedPhotoId !== null);
+  }, [selectedPhotoId]);
+
+  useEffect(() => {
+    gestureRef.current?.setAccentHex(activeTheme.accentHex);
+  }, [activeTheme.accentHex]);
+
+  const handleToggleGesture = () => {
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    if (gestureStatus === 'active' || gestureStatus === 'loading') {
+      gesture.stop();
+    } else {
+      void gesture.start();
+    }
   };
 
   // Page-wide drag-and-drop for effortless photo adding
@@ -513,6 +602,11 @@ export function App() {
       showToast('请拖入图片或常见音频文件（MP3 / WAV / M4A / OGG）');
     }
   };
+
+  const gestureHoverCaption = useMemo(
+    () => (gestureHoverPhotoId ? photos.find((p) => p.id === gestureHoverPhotoId)?.caption ?? null : null),
+    [gestureHoverPhotoId, photos]
+  );
 
   return (
     <div
@@ -557,6 +651,7 @@ export function App() {
               themeId={themeId}
               photoCount={photos.length}
               exporting={exporting}
+              gestureStatus={gestureStatus}
               accentHex={activeTheme.accentHex}
               onModeChange={handleModeChange}
               onThemeChange={handleThemeChange}
@@ -564,11 +659,26 @@ export function App() {
                 setStudioTab('photos');
                 setStudioOpen(true);
               }}
+              onToggleGesture={handleToggleGesture}
               onExportPostcard={() => void handleExportPostcard()}
             />
           )}
         </>
       )}
+
+      {/* Camera Hand Gesture Skeleton HUD */}
+      <GestureOverlay
+        engine={gestureRef.current}
+        status={gestureStatus}
+        pose={gesturePose}
+        hasHand={gestureHasHand}
+        holdProgress={gestureHoldProgress}
+        hoveredCaption={gestureHoverCaption}
+        lightboxOpen={selectedPhotoId !== null}
+        hiddenByModal={!entered || pureView || studioOpen || postcardPreview !== null}
+        accentHex={activeTheme.accentHex}
+        onStop={() => gestureRef.current?.stop()}
+      />
 
       {/* High-Res Tactile Polaroid Memory Lightbox */}
       <PhotoLightbox

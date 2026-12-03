@@ -1,5 +1,6 @@
-import { Camera, Images, Sparkles, Trees } from 'lucide-react';
+import { Camera, Hand, Images, Sparkles, Trees } from 'lucide-react';
 import { THEME_LIST } from '../data/themes';
+import type { GestureEngineStatus } from '../gesture/GestureEngine';
 import type { ThemeId, TreeMode } from '../types';
 
 interface BottomDockProps {
@@ -7,10 +8,12 @@ interface BottomDockProps {
   themeId: ThemeId;
   photoCount: number;
   exporting: boolean;
+  gestureStatus: GestureEngineStatus;
   accentHex: string;
   onModeChange: (mode: TreeMode) => void;
   onThemeChange: (themeId: ThemeId) => void;
   onOpenStudio: () => void;
+  onToggleGesture: () => void;
   onExportPostcard: () => void;
 }
 
@@ -19,12 +22,15 @@ export function BottomDock({
   themeId,
   photoCount,
   exporting,
+  gestureStatus,
   accentHex,
   onModeChange,
   onThemeChange,
   onOpenStudio,
+  onToggleGesture,
   onExportPostcard,
 }: BottomDockProps) {
+  const gestureActive = gestureStatus === 'active' || gestureStatus === 'loading';
   return (
     <nav
       aria-label="圣诞树场景控制"
@@ -115,6 +121,25 @@ export function BottomDock({
         </div>
 
         <span className="h-5 w-px bg-white/15 shrink-0" aria-hidden="true" />
+
+        {/* Camera Hand Gesture Toggle */}
+        <button
+          type="button"
+          onClick={onToggleGesture}
+          aria-pressed={gestureActive}
+          title={gestureActive ? '关闭摄像头手势控制' : '开启摄像头隔空手势控制照片'}
+          className="btn-transition inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 py-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          style={{
+            fontSize: 'var(--text-sm)',
+            backgroundColor: gestureActive ? accentHex : 'transparent',
+            color: gestureActive ? '#121614' : 'rgba(246, 241, 230, 0.88)',
+          }}
+        >
+          <Hand className="w-4 h-4 shrink-0" />
+          <span className="hidden sm:inline">
+            {gestureStatus === 'loading' ? '开启中' : gestureActive ? '手势开' : '手势'}
+          </span>
+        </button>
 
         {/* Export Postcard PNG */}
         <button

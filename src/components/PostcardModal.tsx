@@ -45,7 +45,9 @@ export function PostcardModal({
       onClick={onClose}
     >
       <div
-        className="glass-panel relative flex flex-col items-center gap-4 w-full max-w-[440px] max-h-[92dvh] rounded-2xl p-4 sm:p-5 text-[#f6f1e6] shadow-[0_28px_80px_rgba(0,0,0,0.72)]"
+        className={`glass-panel relative flex flex-col items-center gap-4 w-full ${
+          postcard.orientation === 'landscape' ? 'max-w-[680px]' : 'max-w-[440px]'
+        } max-h-[92dvh] rounded-2xl p-4 sm:p-5 text-[#f6f1e6] shadow-[0_28px_80px_rgba(0,0,0,0.72)]`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-full flex items-center justify-between gap-3">

@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
     "lucide-react": "^0.511.0",
     "postprocessing": "^6.37.2",
     "react": "^19.1.0",

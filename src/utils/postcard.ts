@@ -1,9 +1,64 @@
 import type { GreetingSettings, ThemePalette } from '../types';
 
+export type PostcardOrientation = 'portrait' | 'landscape';
+
 export interface GeneratedPostcard {
   dataUrl: string;
   filename: string;
+  orientation: PostcardOrientation;
 }
+
+interface PostcardLayoutSpec {
+  width: number;
+  height: number;
+  frameX: number;
+  frameY: number;
+  frameW: number;
+  frameH: number;
+  stampY: number;
+  textMaxW: number;
+  titleSizePrimary: number;
+  titleSizeCompact: number;
+  noteSize: number;
+  noteLineHeight: number;
+  noteMaxLines: number;
+  gapTitleNote: number;
+}
+
+const POSTCARD_LAYOUTS: Record<PostcardOrientation, PostcardLayoutSpec> = {
+  portrait: {
+    width: 1200,
+    height: 1600,
+    frameX: 68,
+    frameY: 72,
+    frameW: 1064,
+    frameH: 1120,
+    stampY: 1524,
+    textMaxW: 1010,
+    titleSizePrimary: 48,
+    titleSizeCompact: 40,
+    noteSize: 26,
+    noteLineHeight: 38,
+    noteMaxLines: 3,
+    gapTitleNote: 22,
+  },
+  landscape: {
+    width: 1680,
+    height: 1140,
+    frameX: 64,
+    frameY: 56,
+    frameW: 1552,
+    frameH: 824,
+    stampY: 1076,
+    textMaxW: 1440,
+    titleSizePrimary: 42,
+    titleSizeCompact: 36,
+    noteSize: 24,
+    noteLineHeight: 34,
+    noteMaxLines: 2,
+    gapTitleNote: 14,
+  },
+};
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -73,12 +128,13 @@ function wrapCanvasLines(
 export async function generateChristmasPostcard(
   sceneDataUrl: string,
   greeting: GreetingSettings,
-  theme: ThemePalette
+  theme: ThemePalette,
+  orientation: PostcardOrientation = 'portrait'
 ): Promise<GeneratedPostcard> {
   const img = await loadImage(sceneDataUrl);
+  const spec = POSTCARD_LAYOUTS[orientation];
+  const { width, height, frameX, frameY, frameW, frameH, stampY, textMaxW } = spec;
 
-  const width = 1200;
-  const height = 1600;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -100,15 +156,10 @@ export async function generateChristmasPostcard(
   ctx.strokeRect(32, 32, width - 64, height - 64);
 
   // Inner scene window
-  const frameX = 68;
-  const frameY = 72;
-  const frameW = width - 136;
-  const frameH = 1120;
-
   ctx.fillStyle = theme.bgTop;
   ctx.fillRect(frameX, frameY, frameW, frameH);
 
-  // Cover-crop live 3D capture cleanly centered on the Christmas tree
+  // Cover-crop live 3D capture cleanly centered on the tree or galaxy
   const srcRatio = img.width / img.height;
   const dstRatio = frameW / frameH;
   let sx = 0;
@@ -132,34 +183,30 @@ export async function generateChristmasPostcard(
   ctx.strokeRect(frameX, frameY, frameW, frameH);
 
   // Editorial typography footer with automatic line-wrapping
-  const textMaxW = width - 190;
   const titleText = greeting.title.trim() || '冬夜松林 · Merry Christmas';
   const noteText = greeting.note.trim() || '愿这个冬夜星光常伴，温暖岁岁年年';
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Adapt title size gently when title is long so it stays poised
-  let titleSize = 48;
+  let titleSize = spec.titleSizePrimary;
   ctx.font = `600 ${titleSize}px "Songti SC", "STSong", "Noto Serif SC", Georgia, serif`;
   if (ctx.measureText(titleText).width > textMaxW) {
-    titleSize = 40;
+    titleSize = spec.titleSizeCompact;
     ctx.font = `600 ${titleSize}px "Songti SC", "STSong", "Noto Serif SC", Georgia, serif`;
   }
   const titleLines = wrapCanvasLines(ctx, titleText, textMaxW, 2);
 
-  ctx.font = '400 26px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
-  const noteLines = wrapCanvasLines(ctx, noteText, textMaxW, 3);
+  ctx.font = `400 ${spec.noteSize}px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`;
+  const noteLines = wrapCanvasLines(ctx, noteText, textMaxW, spec.noteMaxLines);
 
-  const titleLineHeight = titleSize * 1.28;
-  const noteLineHeight = 38;
+  const titleLineHeight = titleSize * 1.25;
+  const noteLineHeight = spec.noteLineHeight;
   const titleBlockH = titleLines.length * titleLineHeight;
   const noteBlockH = noteLines.length * noteLineHeight;
-  const gapTitleNote = 22;
-  const footerTop = frameY + frameH + 26;
-  const stampY = 1524;
-  const availableH = stampY - 34 - footerTop;
-  const contentH = titleBlockH + gapTitleNote + noteBlockH;
+  const footerTop = frameY + frameH + 18;
+  const availableH = stampY - 26 - footerTop;
+  const contentH = titleBlockH + spec.gapTitleNote + noteBlockH;
   let cursorY = footerTop + Math.max(0, (availableH - contentH) * 0.5) + titleLineHeight * 0.5;
 
   ctx.fillStyle = '#1f1b17';
@@ -169,9 +216,9 @@ export async function generateChristmasPostcard(
     cursorY += titleLineHeight;
   }
 
-  cursorY += gapTitleNote - titleLineHeight * 0.5 + noteLineHeight * 0.5;
+  cursorY += spec.gapTitleNote - titleLineHeight * 0.5 + noteLineHeight * 0.5;
   ctx.fillStyle = '#5c5246';
-  ctx.font = '400 26px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.font = `400 ${spec.noteSize}px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`;
   for (const line of noteLines) {
     ctx.fillText(line, width * 0.5, cursorY);
     cursorY += noteLineHeight;
@@ -185,7 +232,11 @@ export async function generateChristmasPostcard(
 
   return {
     dataUrl: canvas.toDataURL('image/png'),
-    filename: `christmas-tree-postcard-${year}.png`,
+    filename:
+      orientation === 'landscape'
+        ? `christmas-galaxy-postcard-${year}.png`
+        : `christmas-tree-postcard-${year}.png`,
+    orientation,
   };
 }
 
